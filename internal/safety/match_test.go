@@ -3,6 +3,7 @@ package safety
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -107,6 +108,66 @@ func TestMatchPathDoubleStarMatchesZeroDirectories(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			if got := MatchPath(tt.pattern, tt.target); got != tt.want {
+				t.Fatalf("MatchPath(%q, %q) = %v, want %v", tt.pattern, tt.target, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestNormalizePathNamespaceForms(t *testing.T) {
+	want := `C:\Windows\System32`
+	for _, input := range []string{
+		`//?/C:/Windows/System32`,
+		`//./C:/Windows/System32`,
+		`\\?\C:\Windows\System32`,
+		`\\.\C:\Windows\System32`,
+	} {
+		got, err := normalizePath(input)
+		if err != nil {
+			t.Fatalf("normalizePath(%q) error: %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("normalizePath(%q) = %q, want %q", input, got, want)
+		}
+		if strings.Contains(got, `\\?\`) || strings.Contains(got, `\\.\`) {
+			t.Fatalf("namespace prefix survived normalization: %q", got)
+		}
+	}
+
+	unc, err := normalizePath(`//?/UNC/server/share/dir`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unc != `\\server\share\dir` {
+		t.Fatalf("UNC normalization = %q", unc)
+	}
+
+	for _, input := range []string{
+		`\\?\Volume{12345678-1234-1234-1234-123456789012}\Windows`,
+		`\\.\PhysicalDrive0`,
+		`\\?\GLOBALROOT\Device\HarddiskVolume1\Windows`,
+	} {
+		if got, err := normalizePath(input); err == nil {
+			t.Fatalf("normalizePath(%q) = %q, want error", input, got)
+		}
+	}
+}
+
+func TestMatchPathDoubleStarSegmentBoundary(t *testing.T) {
+	tests := []struct {
+		pattern string
+		target  string
+		want    bool
+	}{
+		{`x**/y`, `xy`, false},
+		{`x**/y`, `x/y`, true},
+		{`x**/y`, `xabc/y`, true},
+		{`**/y`, `y`, true},
+		{`**/y`, `a/y`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.pattern+"_"+tt.target, func(t *testing.T) {
 			if got := MatchPath(tt.pattern, tt.target); got != tt.want {
 				t.Fatalf("MatchPath(%q, %q) = %v, want %v", tt.pattern, tt.target, got, tt.want)
 			}

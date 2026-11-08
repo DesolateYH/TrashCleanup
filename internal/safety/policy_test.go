@@ -140,6 +140,28 @@ func TestExtendedPrefixPathsRejected(t *testing.T) {
 	}
 }
 
+func TestForwardSlashNamespacePrefixesRejected(t *testing.T) {
+	p := newTestPolicy(t)
+	win := os.Getenv("WINDIR")
+	winTemp := filepath.Join(win, "Temp")
+	for _, prefix := range []string{"//?/", "//./"} {
+		target := prefix + filepath.ToSlash(win) + "/System32"
+		if err := p.ValidateRuleRoot(target, true); err == nil {
+			t.Fatalf("forward-slash namespace rule root %q must be rejected", target)
+		}
+		file := prefix + filepath.ToSlash(winTemp) + "/x.txt"
+		if err := p.ValidateStandaloneFile(file); err == nil {
+			t.Fatalf("forward-slash namespace file %q must be rejected", file)
+		}
+	}
+	if _, err := HasReparseComponent(`\\?\Volume{12345678-1234-1234-1234-123456789012}\Windows`); err == nil {
+		t.Fatal("volume GUID namespace must be rejected")
+	}
+	if _, err := CanonicalPath(`\\.\PhysicalDrive0`); err == nil {
+		t.Fatal("device namespace must be rejected")
+	}
+}
+
 func TestEnvExpansionInValidateRuleRoot(t *testing.T) {
 	p := newTestPolicy(t)
 	if err := p.ValidateRuleRoot(`%WINDIR%\System32`, true); err == nil {

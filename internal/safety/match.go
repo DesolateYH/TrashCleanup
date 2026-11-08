@@ -23,9 +23,9 @@ func ExpandEnv(value string) string {
 	})
 }
 
-// stripWindowsPrefix removes Windows extended-length and device path prefixes so
-// that aliases like `\\?\C:\Windows` and `\\.\C:\Windows` are inspected as the
-// regular `C:\Windows` path.
+// stripWindowsPrefix removes the extended-length/device prefix Windows APIs
+// return from GetFinalPathNameByHandleW. Input is trusted (drive or UNC paths
+// produced by the OS), so unsupported namespaces are not expected here.
 func stripWindowsPrefix(value string) string {
 	if len(value) >= 8 && strings.EqualFold(value[:8], `\\?\UNC\`) {
 		return `\\` + value[8:]
@@ -36,16 +36,63 @@ func stripWindowsPrefix(value string) string {
 	return value
 }
 
+// trimNamespacePrefixes removes supported Windows namespace prefixes
+// (`\\?\C:\...`, `\\.\C:\...`, `\\?\UNC\server\share...`) in a loop and
+// rejects unsupported device/volume namespaces instead of silently turning
+// them into relative paths.
+func trimNamespacePrefixes(value string) (string, error) {
+	for {
+		if len(value) < 4 {
+			return value, nil
+		}
+		prefix := value[:4]
+		if prefix != `\\?\` && prefix != `\\.\` {
+			return value, nil
+		}
+		rest := value[4:]
+		if prefix == `\\?\` && len(rest) > 4 && strings.EqualFold(rest[:4], `UNC\`) {
+			return `\\` + rest[4:], nil
+		}
+		if len(rest) >= 3 && isASCIIAlpha(rest[0]) && rest[1] == ':' && rest[2] == '\\' {
+			value = rest
+			continue
+		}
+		return "", fmt.Errorf("不支持的路径命名空间: %q", value)
+	}
+}
+
+func isASCIIAlpha(b byte) bool {
+	return 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+}
+
 func normalizePath(value string) (string, error) {
 	expanded := strings.TrimSpace(ExpandEnv(value))
 	if expanded == "" {
 		return "", fmt.Errorf("路径为空")
 	}
-	abs, err := filepath.Abs(stripWindowsPrefix(expanded))
+	if runtime.GOOS == "windows" {
+		// Windows accepts forward slashes; normalizing first makes
+		// `//?/...` and `//./...` behave like `\\?\...` and `\\.\...`.
+		expanded = strings.ReplaceAll(expanded, "/", `\`)
+	}
+	cleaned, err := trimNamespacePrefixes(expanded)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Clean(abs), nil
+	abs, err := filepath.Abs(cleaned)
+	if err != nil {
+		return "", err
+	}
+	// filepath.Abs may re-materialize a `\\?\` prefix; strip/validate again.
+	abs, err = trimNamespacePrefixes(abs)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	if !filepath.IsAbs(abs) || filepath.VolumeName(abs) == "" {
+		return "", fmt.Errorf("路径 %q 不是带卷的绝对路径", value)
+	}
+	return abs, nil
 }
 
 func ExpandPath(pattern string) (string, error) {
@@ -117,8 +164,9 @@ func globToRegexp(glob string) (*regexp.Regexp, error) {
 		switch runes[i] {
 		case '*':
 			if i+1 < len(runes) && runes[i+1] == '*' {
-				if i+2 < len(runes) && runes[i+2] == '/' {
-					// `**/` also matches zero directories.
+				// `**/` only has zero-directory semantics at a segment
+				// boundary; inside a segment (e.g. `x**/y`) it stays `.*`.
+				if i+2 < len(runes) && runes[i+2] == '/' && (i == 0 || runes[i-1] == '/') {
 					b.WriteString("(?:.*/)?")
 					i += 2
 				} else {
