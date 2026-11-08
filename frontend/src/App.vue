@@ -1,9 +1,35 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted } from "vue";
+import { EventsOff, EventsOn } from "../wailsjs/runtime/runtime";
+import type { ScanProgress } from "./stores/app";
+import AppSidebar from "./components/AppSidebar.vue";
+import { useAppStore } from "./stores/app";
+
+const store = useAppStore();
+let media: MediaQueryList | null = null;
+const onMediaChange = () => store.applyTheme();
+
+onMounted(async () => {
+  await store.init();
+  EventsOn("scan:progress", (progress: ScanProgress) => {
+    store.progress = progress;
+  });
+  media = window.matchMedia("(prefers-color-scheme: dark)");
+  media.addEventListener("change", onMediaChange);
+});
+
+onUnmounted(() => {
+  EventsOff("scan:progress");
+  media?.removeEventListener("change", onMediaChange);
+});
 </script>
 
 <template>
-  <main style="font-family: system-ui, sans-serif; padding: 40px;">
-    <h1>TrashCleanup</h1>
-    <p>界面正在搭建中。</p>
-  </main>
+  <div class="app-shell">
+    <AppSidebar />
+    <main class="app-main">
+      <div v-if="store.warning" class="banner warning">{{ store.warning }}</div>
+      <RouterView />
+    </main>
+  </div>
 </template>

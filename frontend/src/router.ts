@@ -1,0 +1,17 @@
+import { createRouter, createWebHashHistory } from "vue-router";
+import OverviewView from "./views/OverviewView.vue";
+import CategoryView from "./views/CategoryView.vue";
+import LargeFilesView from "./views/LargeFilesView.vue";
+import DuplicatesView from "./views/DuplicatesView.vue";
+import SettingsView from "./views/SettingsView.vue";
+
+export default createRouter({
+  history: createWebHashHistory(),
+  routes: [
+    { path: "/", name: "overview", component: OverviewView },
+    { path: "/category/:id", name: "category", component: CategoryView, props: true },
+    { path: "/large-files", name: "large-files", component: LargeFilesView },
+    { path: "/duplicates", name: "duplicates", component: DuplicatesView },
+    { path: "/settings", name: "settings", component: SettingsView },
+  ],
+});
