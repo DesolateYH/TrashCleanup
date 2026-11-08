@@ -5214,6 +5214,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 ```bash
 cd frontend
 npm install pinia vue-router lucide-vue-next
+npm install -D vue-tsc
 ```
 
 确认 `package.json` 的 `scripts.build` 为：
