@@ -1,14 +1,14 @@
 {
 	"fixed": {
-		"file_version": "{{.Info.ProductVersion}}"
+		"file_version": "0.1.0.0"
 	},
 	"info": {
 		"0000": {
-			"ProductVersion": "{{.Info.ProductVersion}}",
-			"CompanyName": "{{.Info.CompanyName}}",
-			"FileDescription": "{{.Info.ProductName}}",
-			"LegalCopyright": "{{.Info.Copyright}}",
-			"ProductName": "{{.Info.ProductName}}",
+			"ProductVersion": "0.1.0.0",
+			"CompanyName": "DesolateYH",
+			"FileDescription": "TrashCleanup Windows 垃圾清理",
+			"LegalCopyright": "Copyright © 2026 DesolateYH",
+			"ProductName": "TrashCleanup",
 			"Comments": "{{.Info.Comments}}"
 		}
 	}
