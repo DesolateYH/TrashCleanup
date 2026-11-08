@@ -135,7 +135,9 @@ func Load() (Config, error) {
 	var cfg Config
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		broken := filepath.Join(filepath.Dir(path), fmt.Sprintf("config.broken-%s.json", time.Now().Format("20060102-150405")))
-		_ = os.WriteFile(broken, data, 0o644)
+		if backupErr := os.WriteFile(broken, data, 0o644); backupErr != nil {
+			return Default(), fmt.Errorf("配置已损坏且备份失败，未重置原文件: %w", backupErr)
+		}
 		cfg = Default()
 		if saveErr := Save(cfg); saveErr != nil {
 			return cfg, saveErr
