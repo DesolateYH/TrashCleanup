@@ -29,7 +29,7 @@ onUnmounted(() => {
     <AppSidebar />
     <main class="app-main">
       <div v-if="store.warning" class="banner warning">{{ store.warning }}</div>
-      <RouterView />
+      <RouterView :key="$route.path" />
     </main>
   </div>
 </template>

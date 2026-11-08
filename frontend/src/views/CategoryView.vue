@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ChevronDown, ScanLine, ShieldAlert } from "lucide-vue-next";
 import type { cleaner } from "../../wailsjs/go/models";
@@ -16,6 +16,16 @@ const expanded = ref<Set<string>>(new Set());
 const showConfirm = ref(false);
 const errorMessage = ref("");
 const cleaning = ref(false);
+
+watch(
+  () => props.id,
+  () => {
+    selected.value = new Set();
+    expanded.value = new Set();
+    showConfirm.value = false;
+    errorMessage.value = "";
+  },
+);
 
 const names: Record<string, string> = {
   system: "系统垃圾",
@@ -95,14 +105,16 @@ async function elevate() {
 }
 
 function requestClean() {
-  if (selectedRules.value.length) showConfirm.value = true;
+  if (!selectedRules.value.length) return;
+  errorMessage.value = "";
+  showConfirm.value = true;
 }
 
 async function confirmClean() {
   errorMessage.value = "";
   cleaning.value = true;
   try {
-    await store.clean(Array.from(selected.value));
+    await store.clean(selectedRules.value.map((rule) => rule.ruleId));
     showConfirm.value = false;
     selected.value = new Set();
   } catch (error) {
@@ -164,12 +176,13 @@ async function confirmClean() {
             type="checkbox"
             :checked="selected.has(rule.ruleId)"
             :disabled="!rule.available || !rule.ruleEnabled"
+            :aria-label="rule.name"
             @change="toggleRule(rule.ruleId)"
           />
           <div class="rule-info">
             <div class="rule-title">
               <strong>{{ rule.name }}</strong>
-              <span class="badge">{{ riskLabel(rule.risk) }}</span>
+              <span class="badge" :class="'risk-' + rule.risk">{{ riskLabel(rule.risk) }}</span>
               <span v-if="rule.unavailableReason === 'requires_admin'" class="badge admin">
                 <ShieldAlert :size="12" /> 需管理员
               </span>
@@ -185,6 +198,7 @@ async function confirmClean() {
           <button
             v-if="rule.entries.length"
             class="btn small ghost"
+            :aria-expanded="expanded.has(rule.ruleId)"
             @click="toggleExpand(rule.ruleId)"
           >
             详情
@@ -199,9 +213,9 @@ async function confirmClean() {
         </div>
       </div>
 
-      <div v-if="selected.size" class="action-bar">
+      <div v-if="selectedRules.length" class="action-bar">
         <div>
-          <strong>已选 {{ selected.size }} 项</strong>
+          <strong>已选 {{ selectedRules.length }} 项</strong>
           <span class="muted"> · {{ formatBytes(selectedBytes) }}</span>
         </div>
         <button class="btn danger" :disabled="cleaning" @click="requestClean">
@@ -217,6 +231,7 @@ async function confirmClean() {
       @cancel="showConfirm = false"
       @confirm="confirmClean"
     >
+      <div v-if="errorMessage" class="banner danger">{{ errorMessage }}</div>
       <p>将永久删除以下规则对应的内容：</p>
       <ul class="confirm-list">
         <li v-for="rule in selectedRules" :key="rule.ruleId">
