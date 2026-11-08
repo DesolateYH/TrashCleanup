@@ -1,0 +1,65 @@
+{
+  "rules": [
+    {
+      "id": "browser.chrome",
+      "category": "browser",
+      "name": "Chrome 缓存",
+      "description": "Chrome 各用户配置的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\ShaderCache",
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\DawnCache",
+        "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\GrShaderCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.edge",
+      "category": "browser",
+      "name": "Edge 缓存",
+      "description": "Edge 各用户配置的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\ShaderCache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\DawnCache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\GrShaderCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.firefox",
+      "category": "browser",
+      "name": "Firefox 缓存",
+      "description": "Firefox 各用户配置的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\cache2",
+        "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\startupCache",
+        "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\shader-cache",
+        "%LOCALAPPDATA%\\Mozilla\\Firefox\\Profiles\\*\\thumbnails"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    }
+  ]
+}

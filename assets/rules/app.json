@@ -1,0 +1,84 @@
+{
+  "rules": [
+    {
+      "id": "app.discord",
+      "category": "app",
+      "name": "Discord 缓存",
+      "description": "Discord 桌面端的图片与界面缓存",
+      "action": "delete",
+      "paths": [
+        "%APPDATA%\\discord\\Cache",
+        "%APPDATA%\\discord\\Code Cache",
+        "%APPDATA%\\discord\\GPUCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.vscode",
+      "category": "app",
+      "name": "VS Code 缓存",
+      "description": "VS Code 的扩展宿主缓存、GPU 缓存与日志",
+      "action": "delete",
+      "paths": [
+        "%APPDATA%\\Code\\Cache",
+        "%APPDATA%\\Code\\CachedData",
+        "%APPDATA%\\Code\\Code Cache",
+        "%APPDATA%\\Code\\GPUCache",
+        "%APPDATA%\\Code\\logs"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.npm",
+      "category": "app",
+      "name": "npm 缓存",
+      "description": "npm 下载包缓存，删除后需要时重新下载",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\npm-cache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.go-build",
+      "category": "app",
+      "name": "Go 构建缓存",
+      "description": "Go 编译缓存，删除后下次编译会重新生成",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\go-build"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.pip",
+      "category": "app",
+      "name": "pip 缓存",
+      "description": "Python pip 下载包缓存",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\pip\\Cache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    }
+  ]
+}

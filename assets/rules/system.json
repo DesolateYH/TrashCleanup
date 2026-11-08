@@ -1,0 +1,150 @@
+{
+  "rules": [
+    {
+      "id": "system.temp.user",
+      "category": "system",
+      "name": "用户临时文件",
+      "description": "当前用户的临时目录内容",
+      "action": "delete",
+      "paths": ["%TEMP%"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.temp.windows",
+      "category": "system",
+      "name": "Windows 临时文件",
+      "description": "系统级临时目录内容",
+      "action": "delete",
+      "paths": ["%WINDIR%\\Temp"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": true,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.thumbnails",
+      "category": "system",
+      "name": "缩略图与图标缓存",
+      "description": "资源管理器生成的缩略图和图标缓存",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer"],
+      "include": ["thumbcache_*.db", "iconcache_*.db"],
+      "exclude": [],
+      "deleteMode": "files",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.wer.user",
+      "category": "system",
+      "name": "用户错误报告",
+      "description": "Windows 错误报告缓存",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportArchive",
+        "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportQueue"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.wer.system",
+      "category": "system",
+      "name": "系统错误报告",
+      "description": "系统级 Windows 错误报告缓存",
+      "action": "delete",
+      "paths": [
+        "%ProgramData%\\Microsoft\\Windows\\WER\\ReportArchive",
+        "%ProgramData%\\Microsoft\\Windows\\WER\\ReportQueue"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": true,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.update.cache",
+      "category": "system",
+      "name": "Windows 更新下载缓存",
+      "description": "Windows 更新下载的临时安装包，删除后系统会按需重新下载",
+      "action": "delete",
+      "paths": ["%WINDIR%\\SoftwareDistribution\\Download"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": true,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "system.logs",
+      "category": "system",
+      "name": "Windows 日志",
+      "description": "Windows 组件日志文件",
+      "action": "delete",
+      "paths": ["%WINDIR%\\Logs"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": true,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "system.dumps.minidump",
+      "category": "system",
+      "name": "小型内存转储",
+      "description": "蓝屏时生成的小型内存转储文件",
+      "action": "delete",
+      "paths": ["%WINDIR%\\Minidump"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": true,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "system.dump.memory",
+      "category": "system",
+      "name": "内存转储文件",
+      "description": "完整内存转储文件 MEMORY.DMP",
+      "action": "delete",
+      "paths": ["%WINDIR%\\MEMORY.DMP"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "files",
+      "requiresAdmin": true,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "system.recyclebin",
+      "category": "system",
+      "name": "回收站",
+      "description": "清空回收站中的内容，操作不可恢复",
+      "action": "emptyRecycleBin",
+      "paths": [],
+      "include": [],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    }
+  ]
+}
