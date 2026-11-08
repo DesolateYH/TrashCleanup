@@ -263,3 +263,21 @@ h1, h2, h3, p { margin-top: 0; }
 .data-table .check-col { width: 34px; }
 .data-table input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--primary); }
 .path-cell { max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.dup-list { display: flex; flex-direction: column; gap: 12px; }
+.dup-group {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); overflow: hidden; box-shadow: var(--shadow);
+}
+.dup-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 16px; padding: 12px 16px; background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+}
+.dup-file {
+  display: grid; grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 10px; align-items: center; padding: 9px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.dup-file:last-child { border-bottom: none; }
+.dup-file input { width: 17px; height: 17px; accent-color: var(--primary); }
