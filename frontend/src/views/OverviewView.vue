@@ -29,6 +29,20 @@ const rulesFor = (id: string) =>
 const adminRequiredFor = (id: string) =>
   resultFor(id)?.rules.some((rule) => rule.unavailableReason === "requires_admin") ?? false;
 
+const riskRank: Record<string, number> = { low: 0, medium: 1, high: 2 };
+const riskFor = (id: string) => {
+  const rules = resultFor(id)?.rules ?? [];
+  let highest: string | undefined;
+  for (const rule of rules) {
+    const rank = riskRank[rule.risk];
+    if (rank === undefined) continue;
+    if (highest === undefined || rank > riskRank[highest]) {
+      highest = rule.risk;
+    }
+  }
+  return highest;
+};
+
 const selectedRuleResults = computed(() => {
   const rules: cleaner.RuleResult[] = [];
   for (const id of selected.value) {
@@ -47,6 +61,11 @@ const totalBytes = computed(() => store.scanResult?.totalBytes ?? 0);
 const totalFiles = computed(() => store.scanResult?.totalFiles ?? 0);
 const warnings = computed(() => store.scanResult?.warnings ?? []);
 const scanned = computed(() => store.scanResult !== null);
+const heroTitle = computed(() => {
+  if (store.scanning) return "正在扫描...";
+  if (store.scanResult?.canceled) return "扫描已取消";
+  return scanned.value ? "扫描完成" : "还没有扫描";
+});
 
 function toggleCategory(id: string) {
   const next = new Set(selected.value);
@@ -78,6 +97,7 @@ async function cancel() {
 
 function requestClean() {
   if (selectedRuleIds.value.length) {
+    errorMessage.value = "";
     showConfirm.value = true;
   }
 }
@@ -121,7 +141,7 @@ async function confirmClean() {
     <div class="hero">
       <ScanRing :bytes="totalBytes" :scanning="store.scanning" />
       <div class="hero-copy">
-        <h2>{{ store.scanning ? "正在扫描..." : scanned ? "扫描完成" : "还没有扫描" }}</h2>
+        <h2>{{ heroTitle }}</h2>
         <p v-if="store.scanning && store.progress" class="muted ellipsis">
           {{ store.progress.currentPath || "正在准备..." }}
         </p>
@@ -146,6 +166,7 @@ async function confirmClean() {
         :checked="selected.has(category.id)"
         :disabled="!rulesFor(category.id).length"
         :admin-required="adminRequiredFor(category.id)"
+        :risk="riskFor(category.id)"
         @open="router.push('/category/' + category.id)"
         @toggle="toggleCategory(category.id)"
       />
@@ -170,6 +191,7 @@ async function confirmClean() {
       @cancel="showConfirm = false"
       @confirm="confirmClean"
     >
+      <div v-if="errorMessage" class="banner danger">{{ errorMessage }}</div>
       <p>将永久删除以下内容：</p>
       <ul class="confirm-list">
         <li v-for="category in categories.filter((item) => selected.has(item.id))" :key="category.id">

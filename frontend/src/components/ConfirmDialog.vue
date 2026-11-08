@@ -16,7 +16,7 @@ const emit = defineEmits<{
 
 <template>
   <Teleport to="body">
-    <div v-if="open" class="modal-backdrop" @click.self="emit('cancel')">
+    <div v-if="open" class="modal-backdrop" @click.self="!busy && emit('cancel')">
       <div class="modal" role="dialog" aria-modal="true">
         <div class="modal-head">
           <AlertTriangle :size="20" />

@@ -10,10 +10,10 @@ let media: MediaQueryList | null = null;
 const onMediaChange = () => store.applyTheme();
 
 onMounted(async () => {
-  await store.init();
   EventsOn("scan:progress", (progress: ScanProgress) => {
     store.progress = progress;
   });
+  await store.init();
   media = window.matchMedia("(prefers-color-scheme: dark)");
   media.addEventListener("change", onMediaChange);
 });

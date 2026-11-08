@@ -161,6 +161,9 @@ h1, h2, h3, p { margin-top: 0; }
   color: var(--muted);
 }
 .badge.admin { background: var(--warning-soft); color: var(--warning); }
+.badge.risk-low { background: var(--primary-soft); color: var(--primary-strong); }
+.badge.risk-medium { background: var(--warning-soft); color: var(--warning); }
+.badge.risk-high { background: var(--danger-soft); color: var(--danger); }
 
 .result-card {
   display: flex; align-items: center; gap: 14px; margin-top: 18px;
