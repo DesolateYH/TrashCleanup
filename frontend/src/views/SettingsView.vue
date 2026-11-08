@@ -28,6 +28,7 @@ const categoryNames: Record<string, string> = {
 };
 
 const builtinRules = computed(() => store.rules.filter((rule) => rule.builtin));
+const configLoaded = computed(() => store.config !== null);
 const groupedRules = computed(() =>
   ["system", "browser", "app"]
     .map((id) => ({
@@ -48,7 +49,16 @@ function syncFromConfig() {
   exclusionsText.value = (cfg.exclusions ?? []).join("\n");
   disabled.value = new Set(cfg.disabledRules ?? []);
   enabledOverrides.value = new Set(cfg.enabledRules ?? []);
-  customRules.value = (cfg.customRules ?? []).map((rule) => ({ ...rule }) as config.CustomRule);
+  customRules.value = (cfg.customRules ?? []).map((rule) => {
+    const paths = [...(rule.paths ?? [])];
+    if (paths.length === 0) paths.push("");
+    return {
+      ...rule,
+      paths,
+      include: [...(rule.include ?? [])],
+      exclude: [...(rule.exclude ?? [])],
+    } as config.CustomRule;
+  });
 }
 
 watch(() => store.config, syncFromConfig, { immediate: true });
@@ -112,15 +122,24 @@ function removeCustomRule(index: number) {
 }
 
 async function save() {
-  saving.value = true;
   message.value = "";
   errorMessage.value = "";
+  if (!store.config) {
+    errorMessage.value = "配置尚未加载，无法保存";
+    return;
+  }
+  saving.value = true;
   try {
     const saved = await store.saveConfig({
       theme: theme.value,
       disabledRules: Array.from(disabled.value),
       enabledRules: Array.from(enabledOverrides.value),
-      customRules: customRules.value.map((rule) => ({ ...rule })),
+      customRules: customRules.value.map((rule) => ({
+        ...rule,
+        paths: [...rule.paths],
+        include: [...rule.include],
+        exclude: [...rule.exclude],
+      })),
       exclusions: exclusionsText.value
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -129,7 +148,11 @@ async function save() {
       duplicateMinSizeMB: Number(duplicateMin.value) || 1,
       logRetentionDays: Number(logRetention.value) || 7,
     });
-    if (saved) syncFromConfig();
+    if (!saved) {
+      errorMessage.value = "配置尚未加载，无法保存";
+      return;
+    }
+    syncFromConfig();
     message.value = "设置已保存";
   } catch (error) {
     errorMessage.value = String(error);
@@ -164,13 +187,14 @@ async function elevate() {
         <h1>设置</h1>
         <p class="muted">管理主题、清理规则、自定义目录与扫描参数</p>
       </div>
-      <button class="btn primary" :disabled="saving" @click="save">
+      <button class="btn primary" :disabled="saving || !configLoaded" @click="save">
         {{ saving ? "保存中..." : "保存设置" }}
       </button>
     </header>
 
     <div v-if="message" class="banner">{{ message }}</div>
     <div v-if="errorMessage" class="banner danger">{{ errorMessage }}</div>
+    <div v-if="!configLoaded" class="banner warning">配置尚未加载，暂时无法保存设置</div>
 
     <div class="settings">
       <section class="settings-section">
@@ -198,6 +222,7 @@ async function elevate() {
             <input
               type="checkbox"
               :checked="isRuleEnabled(rule)"
+              :aria-label="rule.name"
               @change="toggleRule(rule)"
             />
             <div>
@@ -290,7 +315,7 @@ async function elevate() {
     </div>
 
     <div class="settings-actions">
-      <button class="btn primary" :disabled="saving" @click="save">
+      <button class="btn primary" :disabled="saving || !configLoaded" @click="save">
         {{ saving ? "保存中..." : "保存设置" }}
       </button>
     </div>
