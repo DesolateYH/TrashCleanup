@@ -1,7 +1,267 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { EventsOff, EventsOn } from "../../wailsjs/runtime/runtime";
+import { CancelLargeFiles, DeleteFiles, ListDrives, OpenInExplorer, ScanLargeFiles } from "../../wailsjs/go/main/App";
+import type { cleaner, largefiles } from "../../wailsjs/go/models";
+import CleanReportCard from "../components/CleanReportCard.vue";
+import ConfirmDialog from "../components/ConfirmDialog.vue";
+import { useAppStore } from "../stores/app";
+import { formatBytes, formatCount, formatDate } from "../lib/format";
+
+// largefiles.Progress is only used as a Wails event payload in Go, so the
+// generator does not emit it into wailsjs/go/models. Mirror its JSON shape.
+interface LargeFilesProgress {
+  scannedFiles: number;
+  scannedBytes: number;
+  currentPath: string;
+}
+
+const store = useAppStore();
+const drives = ref<string[]>([]);
+const root = ref("C:\\");
+const thresholdMB = ref(100);
+const extensionFilter = ref("");
+const scanning = ref(false);
+const deleting = ref(false);
+const progress = ref<LargeFilesProgress | null>(null);
+const result = ref<largefiles.Result | null>(null);
+const selected = ref<Set<string>>(new Set());
+const showConfirm = ref(false);
+const errorMessage = ref("");
+const report = ref<cleaner.CleanReport | null>(null);
+
+onMounted(async () => {
+  try {
+    drives.value = await ListDrives();
+    if (drives.value.length && !drives.value.includes(root.value)) {
+      root.value = drives.value[0];
+    }
+  } catch (error) {
+    errorMessage.value = String(error);
+  }
+  thresholdMB.value = store.config?.largeFileThresholdMB ?? 100;
+  EventsOn("largefiles:progress", (payload: LargeFilesProgress) => {
+    progress.value = payload;
+  });
+});
+
+onUnmounted(() => EventsOff("largefiles:progress"));
+
+const filteredFiles = computed(() => {
+  const files = result.value?.files ?? [];
+  const extensions = extensionFilter.value
+    .split(",")
+    .map((item) => item.trim().toLowerCase().replace(/^\./, ""))
+    .filter(Boolean);
+  if (!extensions.length) return files;
+  return files.filter((file) =>
+    extensions.some((extension) => file.path.toLowerCase().endsWith("." + extension)),
+  );
+});
+const filteredBytes = computed(() =>
+  filteredFiles.value.reduce((total, file) => total + file.bytes, 0),
+);
+const selectedFiles = computed(() =>
+  filteredFiles.value.filter((file) => selected.value.has(file.path)),
+);
+const selectedBytes = computed(() =>
+  selectedFiles.value.reduce((total, file) => total + file.bytes, 0),
+);
+const allSelected = computed(() => {
+  const files = filteredFiles.value;
+  return files.length > 0 && files.every((file) => selected.value.has(file.path));
+});
+
+watch(filteredFiles, (files) => {
+  const visible = new Set(files.map((file) => file.path));
+  selected.value = new Set(Array.from(selected.value).filter((path) => visible.has(path)));
+});
+
+function toggle(path: string) {
+  const next = new Set(selected.value);
+  if (next.has(path)) next.delete(path);
+  else next.add(path);
+  selected.value = next;
+}
+
+function toggleAll() {
+  if (!result.value) return;
+  selected.value = allSelected.value
+    ? new Set()
+    : new Set(filteredFiles.value.map((file) => file.path));
+}
+
+async function scan() {
+  errorMessage.value = "";
+  scanning.value = true;
+  progress.value = null;
+  result.value = null;
+  selected.value = new Set();
+  report.value = null;
+  try {
+    result.value = await ScanLargeFiles({
+      roots: [root.value],
+      thresholdMB: Number(thresholdMB.value) || 100,
+    });
+  } catch (error) {
+    errorMessage.value = String(error);
+  } finally {
+    scanning.value = false;
+    progress.value = null;
+  }
+}
+
+async function cancel() {
+  try {
+    await CancelLargeFiles();
+  } catch (error) {
+    errorMessage.value = String(error);
+  }
+}
+
+function requestDelete() {
+  if (selected.value.size) showConfirm.value = true;
+}
+
+async function confirmDelete() {
+  errorMessage.value = "";
+  deleting.value = true;
+  try {
+    report.value = await DeleteFiles(Array.from(selected.value));
+    const removed = new Set(Array.from(selected.value));
+    if (result.value) {
+      result.value.files = result.value.files.filter((file) => !removed.has(file.path));
+    }
+    selected.value = new Set();
+    showConfirm.value = false;
+  } catch (error) {
+    errorMessage.value = String(error);
+  } finally {
+    deleting.value = false;
+  }
+}
+
+async function locate(path: string) {
+  try {
+    await OpenInExplorer(path);
+  } catch (error) {
+    errorMessage.value = String(error);
+  }
+}
+</script>
+
 <template>
   <section class="page">
     <header class="page-head">
-      <div><h1>大文件</h1><p class="muted">页面开发中</p></div>
+      <div>
+        <h1>大文件</h1>
+        <p class="muted">查找占用空间较大的文件，由你决定是否删除</p>
+      </div>
     </header>
+
+    <div v-if="errorMessage" class="banner danger">{{ errorMessage }}</div>
+
+    <div class="toolbar-card">
+      <label class="field grow">
+        <span>扫描范围</span>
+        <input v-model="root" list="drive-list" placeholder="C:\" />
+        <datalist id="drive-list">
+          <option v-for="drive in drives" :key="drive" :value="drive" />
+        </datalist>
+      </label>
+      <label class="field">
+        <span>最小文件 (MB)</span>
+        <input v-model.number="thresholdMB" type="number" min="1" step="10" />
+      </label>
+      <label class="field">
+        <span>扩展名筛选（可选）</span>
+        <input v-model="extensionFilter" type="text" placeholder="mp4, iso" />
+      </label>
+      <button v-if="!scanning" class="btn primary" @click="scan">开始扫描</button>
+      <button v-else class="btn ghost" @click="cancel">取消扫描</button>
+    </div>
+
+    <div v-if="result?.canceled" class="banner warning">扫描已取消。</div>
+
+    <div v-if="scanning && progress" class="banner">
+      <p class="ellipsis">{{ progress.currentPath || "正在准备..." }}</p>
+      <p class="muted">
+        已扫描 {{ formatCount(progress.scannedFiles) }} 个文件 ·
+        {{ formatBytes(progress.scannedBytes) }}
+      </p>
+    </div>
+
+    <div v-if="result" class="toolbar">
+      <label class="select-all">
+        <input type="checkbox" :checked="allSelected" @change="toggleAll" />
+        全选
+      </label>
+      <span class="muted">
+        {{ filteredFiles.length }} 个文件 · {{ formatBytes(filteredBytes) }}
+        （共扫描 {{ formatCount(result.scannedFiles) }} 个文件，耗时 {{ result.durationMs }} ms）
+      </span>
+    </div>
+
+    <div v-if="result && !filteredFiles.length" class="empty-state">
+      <template v-if="result.files.length">没有符合扩展名筛选的文件。</template>
+      <template v-else>没有超过 {{ thresholdMB }} MB 的文件。</template>
+    </div>
+
+    <table v-if="filteredFiles.length" class="data-table">
+      <thead>
+        <tr>
+          <th class="check-col"></th>
+          <th>文件</th>
+          <th>大小</th>
+          <th>修改时间</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="file in filteredFiles" :key="file.path">
+          <td>
+            <input
+              type="checkbox"
+              :checked="selected.has(file.path)"
+              @change="toggle(file.path)"
+            />
+          </td>
+          <td class="path-cell" :title="file.path">{{ file.path }}</td>
+          <td>{{ formatBytes(file.bytes) }}</td>
+          <td class="muted">{{ formatDate(file.modTime) }}</td>
+          <td><button class="btn small ghost" @click="locate(file.path)">定位</button></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div v-if="selected.size" class="action-bar">
+      <div>
+        <strong>已选 {{ selected.size }} 个文件</strong>
+        <span class="muted"> · {{ formatBytes(selectedBytes) }}</span>
+      </div>
+      <button class="btn danger" :disabled="deleting" @click="requestDelete">
+        {{ deleting ? "正在删除..." : "删除选中文件" }}
+      </button>
+    </div>
+
+    <CleanReportCard v-if="report" :report="report" />
+
+    <ConfirmDialog
+      :open="showConfirm"
+      title="确认删除文件"
+      confirm-text="永久删除"
+      :busy="deleting"
+      @cancel="showConfirm = false"
+      @confirm="confirmDelete"
+    >
+      <p>将永久删除 {{ selected.size }} 个文件（{{ formatBytes(selectedBytes) }}），操作不可撤销。</p>
+      <ul class="confirm-list">
+        <li v-for="file in selectedFiles.slice(0, 8)" :key="file.path">
+          <span class="entry-path" :title="file.path">{{ file.path }}</span>
+          <strong>{{ formatBytes(file.bytes) }}</strong>
+        </li>
+      </ul>
+      <p v-if="selectedFiles.length > 8" class="muted">另有 {{ selectedFiles.length - 8 }} 个文件未列出。</p>
+    </ConfirmDialog>
   </section>
 </template>
