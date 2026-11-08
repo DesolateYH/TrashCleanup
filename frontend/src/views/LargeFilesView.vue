@@ -20,17 +20,34 @@ const store = useAppStore();
 const drives = ref<string[]>([]);
 const root = ref("C:\\");
 const thresholdMB = ref(100);
+const thresholdTouched = ref(false);
 const extensionFilter = ref("");
 const scanning = ref(false);
 const deleting = ref(false);
 const progress = ref<LargeFilesProgress | null>(null);
 const result = ref<largefiles.Result | null>(null);
+const scanFoundFiles = ref(false);
 const selected = ref<Set<string>>(new Set());
 const showConfirm = ref(false);
 const errorMessage = ref("");
 const report = ref<cleaner.CleanReport | null>(null);
 
+// store.init() may still be in flight on first mount, so apply the configured
+// threshold as soon as it arrives unless the user already edited it.
+watch(
+  () => store.config?.largeFileThresholdMB,
+  (value) => {
+    if (!thresholdTouched.value && typeof value === "number" && value > 0) {
+      thresholdMB.value = value;
+    }
+  },
+  { immediate: true },
+);
+
 onMounted(async () => {
+  EventsOn("largefiles:progress", (payload: LargeFilesProgress) => {
+    progress.value = payload;
+  });
   try {
     drives.value = await ListDrives();
     if (drives.value.length && !drives.value.includes(root.value)) {
@@ -39,10 +56,6 @@ onMounted(async () => {
   } catch (error) {
     errorMessage.value = String(error);
   }
-  thresholdMB.value = store.config?.largeFileThresholdMB ?? 100;
-  EventsOn("largefiles:progress", (payload: LargeFilesProgress) => {
-    progress.value = payload;
-  });
 });
 
 onUnmounted(() => EventsOff("largefiles:progress"));
@@ -96,13 +109,16 @@ async function scan() {
   scanning.value = true;
   progress.value = null;
   result.value = null;
+  scanFoundFiles.value = false;
   selected.value = new Set();
   report.value = null;
   try {
-    result.value = await ScanLargeFiles({
+    const scanResult = await ScanLargeFiles({
       roots: [root.value],
       thresholdMB: Number(thresholdMB.value) || 100,
     });
+    result.value = scanResult;
+    scanFoundFiles.value = scanResult.files.length > 0;
   } catch (error) {
     errorMessage.value = String(error);
   } finally {
@@ -120,17 +136,34 @@ async function cancel() {
 }
 
 function requestDelete() {
-  if (selected.value.size) showConfirm.value = true;
+  if (selectedFiles.value.length) showConfirm.value = true;
 }
 
 async function confirmDelete() {
+  // Snapshot the currently visible selection; hidden files are never submitted
+  // even if the filter watcher has not flushed yet.
+  const submitted = [...selectedFiles.value];
+  if (!submitted.length) {
+    showConfirm.value = false;
+    return;
+  }
+  const paths = submitted.map((file) => file.path);
   errorMessage.value = "";
   deleting.value = true;
   try {
-    report.value = await DeleteFiles(Array.from(selected.value));
-    const removed = new Set(Array.from(selected.value));
+    const cleanReport = await DeleteFiles(paths);
+    report.value = cleanReport;
+    const skippedPaths = new Set((cleanReport.skipped ?? []).map((item) => item.path));
+    const removed = new Set(paths.filter((path) => !skippedPaths.has(path)));
     if (result.value) {
-      result.value.files = result.value.files.filter((file) => !removed.has(file.path));
+      const remaining = result.value.files.filter((file) => !removed.has(file.path));
+      const remainingPaths = new Set(remaining.map((file) => file.path));
+      // Keep skipped files listed; re-add their original rows if a skipped
+      // path was still filtered out above.
+      const retained = submitted.filter(
+        (file) => skippedPaths.has(file.path) && !remainingPaths.has(file.path),
+      );
+      result.value.files = [...remaining, ...retained];
     }
     selected.value = new Set();
     showConfirm.value = false;
@@ -171,7 +204,13 @@ async function locate(path: string) {
       </label>
       <label class="field">
         <span>最小文件 (MB)</span>
-        <input v-model.number="thresholdMB" type="number" min="1" step="10" />
+        <input
+          v-model.number="thresholdMB"
+          type="number"
+          min="1"
+          step="10"
+          @input="thresholdTouched = true"
+        />
       </label>
       <label class="field">
         <span>扩展名筛选（可选）</span>
@@ -203,7 +242,7 @@ async function locate(path: string) {
     </div>
 
     <div v-if="result && !filteredFiles.length" class="empty-state">
-      <template v-if="result.files.length">没有符合扩展名筛选的文件。</template>
+      <template v-if="scanFoundFiles">没有可显示的文件。</template>
       <template v-else>没有超过 {{ thresholdMB }} MB 的文件。</template>
     </div>
 
@@ -234,9 +273,9 @@ async function locate(path: string) {
       </tbody>
     </table>
 
-    <div v-if="selected.size" class="action-bar">
+    <div v-if="selectedFiles.length" class="action-bar">
       <div>
-        <strong>已选 {{ selected.size }} 个文件</strong>
+        <strong>已选 {{ selectedFiles.length }} 个文件</strong>
         <span class="muted"> · {{ formatBytes(selectedBytes) }}</span>
       </div>
       <button class="btn danger" :disabled="deleting" @click="requestDelete">
@@ -254,7 +293,7 @@ async function locate(path: string) {
       @cancel="showConfirm = false"
       @confirm="confirmDelete"
     >
-      <p>将永久删除 {{ selected.size }} 个文件（{{ formatBytes(selectedBytes) }}），操作不可撤销。</p>
+      <p>将永久删除 {{ selectedFiles.length }} 个文件（{{ formatBytes(selectedBytes) }}），操作不可撤销。</p>
       <ul class="confirm-list">
         <li v-for="file in selectedFiles.slice(0, 8)" :key="file.path">
           <span class="entry-path" :title="file.path">{{ file.path }}</span>
