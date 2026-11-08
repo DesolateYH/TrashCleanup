@@ -4,7 +4,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func newTestPolicy(t *testing.T) *Policy {
@@ -56,8 +59,15 @@ func TestNeverDeleteProtection(t *testing.T) {
 		t.Fatal("System32 must be rejected even for builtin rules")
 	}
 	root := t.TempDir()
-	if err := p.ValidateDeleteTarget(filepath.Join(root, "a"), root); err != nil {
+	target := filepath.Join(root, "a")
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.ValidateDeleteTarget(target, root); err != nil {
 		t.Fatalf("normal target should pass: %v", err)
+	}
+	if err := p.ValidateDeleteTarget(filepath.Join(root, "missing"), root); err == nil {
+		t.Fatal("target whose attributes cannot be read must fail closed")
 	}
 	if err := p.ValidateDeleteTarget(root, root); err == nil {
 		t.Fatal("rule root itself must be rejected")
@@ -111,5 +121,127 @@ func TestJunctionIsDetectedAndRejected(t *testing.T) {
 	}
 	if err := p.ValidateRuleRoot(link, false); err == nil {
 		t.Fatal("junction root must be rejected")
+	}
+	if err := p.ValidateDeleteTarget(link, root); err == nil {
+		t.Fatal("junction delete target must be rejected")
+	}
+}
+
+func TestExtendedPrefixPathsRejected(t *testing.T) {
+	p := newTestPolicy(t)
+	winTemp := filepath.Join(os.Getenv("WINDIR"), "Temp")
+	for _, prefixed := range []string{`\\?\` + winTemp, `\\.\` + winTemp} {
+		if err := p.ValidateRuleRoot(prefixed, false); err == nil {
+			t.Fatalf("extended/device prefix path %q must be rejected", prefixed)
+		}
+	}
+	if err := p.ValidateStandaloneFile(`\\?\` + filepath.Join(winTemp, "x.txt")); err == nil {
+		t.Fatal("extended-prefix file under Windows must be rejected")
+	}
+}
+
+func TestEnvExpansionInValidateRuleRoot(t *testing.T) {
+	p := newTestPolicy(t)
+	if err := p.ValidateRuleRoot(`%WINDIR%\System32`, true); err == nil {
+		t.Fatal("environment-expanded protected path must be rejected")
+	}
+	if err := p.ValidateRuleRoot(`%WINDIR%\Temp`, true); err != nil {
+		t.Fatalf("environment-expanded builtin temp path should be allowed: %v", err)
+	}
+}
+
+func TestJunctionedAncestorRejected(t *testing.T) {
+	p := newTestPolicy(t)
+	fakeWin := os.Getenv("WINDIR")
+	if err := os.MkdirAll(filepath.Join(fakeWin, "Temp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fakeWin, "Temp", "x.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	link := filepath.Join(root, "winlink")
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, fakeWin).CombinedOutput(); err != nil {
+		t.Skipf("junction unavailable: %v (%s)", err, string(out))
+	}
+	child := filepath.Join(link, "Temp")
+	if err := p.ValidateRuleRoot(child, true); err == nil {
+		t.Fatal("rule root through junctioned ancestor must be rejected")
+	}
+	if err := p.ValidateStandaloneFile(filepath.Join(child, "x.txt")); err == nil {
+		t.Fatal("standalone file through junctioned ancestor must be rejected")
+	}
+	if err := p.ValidateExactTarget(filepath.Join(child, "x.txt")); err == nil {
+		t.Fatal("exact target through junctioned ancestor must be rejected")
+	}
+}
+
+func shortPathName(t *testing.T, path string) string {
+	t.Helper()
+	long, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := uint32(windows.MAX_PATH)
+	for {
+		buf := make([]uint16, size)
+		n, err := windows.GetShortPathName(long, &buf[0], uint32(len(buf)))
+		if err != nil {
+			t.Skipf("8.3 short names unavailable: %v", err)
+		}
+		if n < uint32(len(buf)) {
+			return windows.UTF16ToString(buf[:n])
+		}
+		size = n + 1
+	}
+}
+
+func TestCanonicalPathResolvesRealShortNameComponent(t *testing.T) {
+	dir := t.TempDir()
+	if !shortNamePattern.MatchString(dir) {
+		t.Skip("no 8.3 short name in the temp path on this volume")
+	}
+	resolved, err := CanonicalPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shortNamePattern.MatchString(resolved) {
+		t.Fatalf("CanonicalPath did not resolve the short name: %q -> %q", dir, resolved)
+	}
+	before, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) {
+		t.Fatalf("resolved path %q does not refer to %q", resolved, dir)
+	}
+}
+
+func TestShortNamePathResolvesToProtectedTree(t *testing.T) {
+	base := t.TempDir()
+	win := filepath.Join(base, "WindowsLongDirectoryName")
+	if err := os.MkdirAll(win, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("WINDIR", win)
+	t.Setenv("ProgramFiles", filepath.Join(base, "Program Files"))
+	t.Setenv("ProgramFiles(x86)", filepath.Join(base, "Program Files (x86)"))
+	t.Setenv("ProgramData", filepath.Join(base, "ProgramData"))
+	t.Setenv("APPDATA", filepath.Join(base, "AppData", "Roaming"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(base, "AppData", "Local"))
+	t.Setenv("USERPROFILE", filepath.Join(base, "User"))
+	p := NewPolicy()
+
+	short := shortPathName(t, win)
+	if strings.EqualFold(short, win) || !strings.Contains(short, "~") {
+		t.Skip("8.3 short names are disabled on this volume")
+	}
+	target := filepath.Join(short, "System32")
+	if err := p.ValidateRuleRoot(target, true); err == nil {
+		t.Fatalf("8.3 short-name path %q to protected tree must be rejected", target)
 	}
 }

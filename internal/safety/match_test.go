@@ -67,6 +67,53 @@ func TestMatchPath(t *testing.T) {
 	}
 }
 
+func TestMatchPathUnicode(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		target  string
+		want    bool
+	}{
+		{"chinese exact", `C:/缓存/文件.tmp`, `C:/缓存/文件.tmp`, true},
+		{"chinese wildcard", `C:/缓存/*.tmp`, `C:/缓存/文件.tmp`, true},
+		{"chinese double star", `**/缓存/**`, `C:/x/缓存/a.txt`, true},
+		{"chinese similar name", `**/缓存/**`, `C:/x/缓存夹/a.txt`, false},
+		{"emoji exact", `C:/缓存/😀.tmp`, `C:/缓存/😀.tmp`, true},
+		{"emoji wildcard", `C:/缓存/*.tmp`, `C:/缓存/😀.tmp`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MatchPath(tt.pattern, tt.target); got != tt.want {
+				t.Fatalf("MatchPath(%q, %q) = %v, want %v", tt.pattern, tt.target, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestMatchPathDoubleStarMatchesZeroDirectories(t *testing.T) {
+	tests := []struct {
+		name    string
+		pattern string
+		target  string
+		want    bool
+	}{
+		{"zero directories", `C:/x/**/cache/**`, `C:/x/cache/a`, true},
+		{"one directory", `C:/x/**/cache/**`, `C:/x/y/cache/a`, true},
+		{"many directories", `C:/x/**/cache/**`, `C:/x/y/z/cache/a`, true},
+		{"wrong branch", `C:/x/**/cache/**`, `C:/x/y/other/a`, false},
+		{"subtree directory itself", `C:/x/**`, `C:/x`, true},
+		{"subtree child", `C:/x/**`, `C:/x/a`, true},
+		{"keep directory itself", `**/keep/**`, `C:/x/keep`, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := MatchPath(tt.pattern, tt.target); got != tt.want {
+				t.Fatalf("MatchPath(%q, %q) = %v, want %v", tt.pattern, tt.target, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestMatchRulePathUsesRelativeAndAbsolute(t *testing.T) {
 	root := t.TempDir()
 	target := filepath.Join(root, "logs", "a.log")

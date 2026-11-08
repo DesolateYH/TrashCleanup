@@ -23,16 +23,33 @@ func ExpandEnv(value string) string {
 	})
 }
 
-func ExpandPath(pattern string) (string, error) {
-	expanded := ExpandEnv(pattern)
-	if strings.TrimSpace(expanded) == "" {
+// stripWindowsPrefix removes Windows extended-length and device path prefixes so
+// that aliases like `\\?\C:\Windows` and `\\.\C:\Windows` are inspected as the
+// regular `C:\Windows` path.
+func stripWindowsPrefix(value string) string {
+	if len(value) >= 8 && strings.EqualFold(value[:8], `\\?\UNC\`) {
+		return `\\` + value[8:]
+	}
+	if len(value) >= 4 && (value[:4] == `\\?\` || value[:4] == `\\.\`) {
+		return value[4:]
+	}
+	return value
+}
+
+func normalizePath(value string) (string, error) {
+	expanded := strings.TrimSpace(ExpandEnv(value))
+	if expanded == "" {
 		return "", fmt.Errorf("路径为空")
 	}
-	abs, err := filepath.Abs(expanded)
+	abs, err := filepath.Abs(stripWindowsPrefix(expanded))
 	if err != nil {
 		return "", err
 	}
 	return filepath.Clean(abs), nil
+}
+
+func ExpandPath(pattern string) (string, error) {
+	return normalizePath(pattern)
 }
 
 func ExpandWildcardPath(pattern string) ([]string, error) {
@@ -95,19 +112,26 @@ func MatchSegment(pattern, name string) bool {
 func globToRegexp(glob string) (*regexp.Regexp, error) {
 	var b strings.Builder
 	b.WriteString("^")
-	for i := 0; i < len(glob); i++ {
-		switch glob[i] {
+	runes := []rune(glob)
+	for i := 0; i < len(runes); i++ {
+		switch runes[i] {
 		case '*':
-			if i+1 < len(glob) && glob[i+1] == '*' {
-				b.WriteString(".*")
-				i++
+			if i+1 < len(runes) && runes[i+1] == '*' {
+				if i+2 < len(runes) && runes[i+2] == '/' {
+					// `**/` also matches zero directories.
+					b.WriteString("(?:.*/)?")
+					i += 2
+				} else {
+					b.WriteString(".*")
+					i++
+				}
 			} else {
 				b.WriteString("[^/]*")
 			}
 		case '?':
 			b.WriteString("[^/]")
 		default:
-			b.WriteString(regexp.QuoteMeta(string(glob[i])))
+			b.WriteString(regexp.QuoteMeta(string(runes[i])))
 		}
 	}
 	b.WriteString("$")
@@ -137,15 +161,12 @@ func MatchPath(pattern, target string) bool {
 	if re, err := globToRegexpCached(pat); err == nil && re.MatchString(tgt) {
 		return true
 	}
-	if strings.HasPrefix(pat, "**/") {
-		if re, err := globToRegexpCached(strings.TrimPrefix(pat, "**/")); err == nil && re.MatchString(tgt) {
-			return true
-		}
-	}
 	if strings.HasSuffix(pat, "/**") {
 		prefix := strings.TrimSuffix(pat, "/**")
-		if tgt == prefix || strings.HasPrefix(tgt, prefix+"/") {
-			return true
+		if prefix != "" {
+			if re, err := globToRegexpCached(prefix); err == nil && re.MatchString(tgt) {
+				return true
+			}
 		}
 	}
 	return false

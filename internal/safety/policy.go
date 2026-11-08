@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -21,7 +22,9 @@ func NewPolicy() *Policy {
 		if strings.TrimSpace(raw) == "" {
 			return
 		}
-		expanded, err := ExpandPath(raw)
+		// Canonicalize so protection entries use the long form even when the
+		// configured path contains a real 8.3 short name (e.g. C:\Users\USER~1).
+		expanded, err := CanonicalPath(raw)
 		if err != nil {
 			return
 		}
@@ -65,12 +68,110 @@ func NewPolicy() *Policy {
 	return p
 }
 
+var shortNamePattern = regexp.MustCompile(`~\d`)
+
+// CanonicalPath normalizes a Windows path (environment variables, extended
+// path prefixes, absoluteness) and resolves 8.3 short names to their long
+// form. Short-name resolution only opens a handle when a `~N` component is
+// present, so the common case stays purely lexical and cheap.
 func CanonicalPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+	normalized, err := normalizePath(path)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Clean(abs), nil
+	if !shortNamePattern.MatchString(normalized) {
+		return normalized, nil
+	}
+	return resolveShortNamePath(normalized), nil
+}
+
+// resolveShortNamePath resolves the nearest existing ancestor through
+// GetFinalPathNameByHandleW and appends the remaining components lexically.
+func resolveShortNamePath(path string) string {
+	vol := filepath.VolumeName(path)
+	root := vol + string(filepath.Separator)
+	rest := strings.TrimPrefix(path, vol)
+	rest = strings.TrimPrefix(rest, string(filepath.Separator))
+	var segments []string
+	if rest != "" {
+		segments = strings.Split(rest, string(filepath.Separator))
+	}
+	for i := len(segments); i >= 0; i-- {
+		candidate := root
+		if i > 0 {
+			candidate = filepath.Join(root, filepath.Join(segments[:i]...))
+		}
+		resolved, err := finalPathName(candidate)
+		if err != nil {
+			continue
+		}
+		if i == len(segments) {
+			return resolved
+		}
+		parts := make([]string, 0, len(segments)-i+1)
+		parts = append(parts, resolved)
+		parts = append(parts, segments[i:]...)
+		return filepath.Join(parts...)
+	}
+	return path
+}
+
+// HasReparseComponent reports whether the path itself or any of its existing
+// ancestors is a reparse point. It stops at the first non-existent component.
+// Attribute-query errors on existing components are returned so callers can
+// fail closed.
+func HasReparseComponent(path string) (bool, error) {
+	normalized, err := normalizePath(path)
+	if err != nil {
+		return false, err
+	}
+	vol := filepath.VolumeName(normalized)
+	root := vol + string(filepath.Separator)
+	rest := strings.TrimPrefix(normalized, vol)
+	rest = strings.TrimPrefix(rest, string(filepath.Separator))
+
+	reparse, exists, err := reparseAt(root)
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	if reparse {
+		return true, nil
+	}
+	current := root
+	if rest == "" {
+		return false, nil
+	}
+	for _, segment := range strings.Split(rest, string(filepath.Separator)) {
+		if segment == "" {
+			continue
+		}
+		current = filepath.Join(current, segment)
+		reparse, exists, err := reparseAt(current)
+		if err != nil {
+			return false, err
+		}
+		if !exists {
+			return false, nil
+		}
+		if reparse {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func reparseAt(path string) (reparse bool, exists bool, err error) {
+	reparse, err = IsReparsePoint(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, false, nil
+		}
+		return false, false, fmt.Errorf("无法读取路径 %q 的属性: %w", path, err)
+	}
+	return reparse, true, nil
 }
 
 func samePath(a, b string) bool {
@@ -128,14 +229,24 @@ func (p *Policy) ValidateRuleRoot(root string, builtin bool) error {
 			}
 		}
 	}
-	if reparse, err := IsReparsePoint(canonical); err == nil && reparse {
-		return fmt.Errorf("路径 %q 是重解析点/符号链接", root)
+	// Check the lexical path: CanonicalPath may resolve 8.3 names through
+	// GetFinalPathNameByHandleW, which would hide a junction on the path.
+	reparse, err := HasReparseComponent(root)
+	if err != nil {
+		return fmt.Errorf("检查路径 %q 重解析点失败: %w", root, err)
+	}
+	if reparse {
+		return fmt.Errorf("路径 %q 或其上级目录是重解析点/符号链接", root)
 	}
 	return nil
 }
 
 func (p *Policy) ValidateDeleteTarget(target, ruleRoot string) error {
 	canonical, err := CanonicalPath(target)
+	if err != nil {
+		return err
+	}
+	normalized, err := normalizePath(target)
 	if err != nil {
 		return err
 	}
@@ -152,7 +263,11 @@ func (p *Policy) ValidateDeleteTarget(target, ruleRoot string) error {
 	if err := p.validateNeverDelete(canonical); err != nil {
 		return err
 	}
-	if reparse, err := IsReparsePoint(canonical); err == nil && reparse {
+	reparse, err := IsReparsePoint(normalized)
+	if err != nil {
+		return fmt.Errorf("无法检查目标 %q 的重解析点属性: %w", target, err)
+	}
+	if reparse {
 		return errors.New("跳过重解析点/符号链接")
 	}
 	return nil
@@ -181,7 +296,11 @@ func (p *Policy) ValidateStandaloneFile(path string) error {
 	if info.IsDir() {
 		return errors.New("目标是目录，不能通过文件删除接口删除")
 	}
-	if reparse, err := IsReparsePoint(canonical); err == nil && reparse {
+	reparse, err := HasReparseComponent(path)
+	if err != nil {
+		return err
+	}
+	if reparse {
 		return errors.New("跳过重解析点/符号链接")
 	}
 	return nil
@@ -198,7 +317,13 @@ func (p *Policy) ValidateExactTarget(path string) error {
 	if err := p.validateNeverDelete(canonical); err != nil {
 		return err
 	}
-	if reparse, err := IsReparsePoint(canonical); err == nil && reparse {
+	// Inspect the lexical path so a junction on it is not hidden by
+	// CanonicalPath's handle-based 8.3 resolution.
+	reparse, err := HasReparseComponent(path)
+	if err != nil {
+		return err
+	}
+	if reparse {
 		return errors.New("跳过重解析点/符号链接")
 	}
 	return nil

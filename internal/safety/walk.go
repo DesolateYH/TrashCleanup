@@ -2,6 +2,7 @@ package safety
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -13,7 +14,14 @@ type WalkStats struct {
 
 func WalkFiles(ctx context.Context, root string, policy *Policy, exclusions []string, fn func(path string, info os.FileInfo) error) (WalkStats, error) {
 	var stats WalkStats
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
+	reparse, err := HasReparseComponent(root)
+	if err != nil {
+		return stats, fmt.Errorf("检查遍历根目录 %q 失败: %w", root, err)
+	}
+	if reparse {
+		return stats, fmt.Errorf("遍历根目录 %q 或其上级目录是重解析点/符号链接", root)
+	}
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if ctx.Err() != nil {
 			return filepath.SkipAll
 		}
@@ -31,7 +39,14 @@ func WalkFiles(ctx context.Context, root string, policy *Policy, exclusions []st
 			return nil
 		}
 		if d.IsDir() {
-			if reparse, _ := IsReparsePoint(path); reparse {
+			reparse, err := IsReparsePoint(path)
+			if err != nil {
+				// Fail closed: do not descend into a directory whose
+				// attributes cannot be queried.
+				stats.Skipped++
+				return filepath.SkipDir
+			}
+			if reparse {
 				stats.Skipped++
 				return filepath.SkipDir
 			}
