@@ -46,6 +46,8 @@ type App struct {
 	cancelLargeFiles context.CancelFunc
 	cancelDuplicates context.CancelFunc
 	activeTaskID     string
+	largeFilesTaskID string
+	duplicatesTaskID string
 	scanSeq          atomic.Int64
 	fileSession      map[string]time.Time
 }
@@ -63,7 +65,9 @@ func (a *App) startup(ctx context.Context) {
 	a.cfg = cfg
 	a.policy = safety.NewPolicy()
 	dir, dirErr := config.Dir()
-	if dirErr == nil {
+	if dirErr != nil {
+		a.configWarning = joinWarning(a.configWarning, dirErr.Error())
+	} else {
 		logger, loggerErr := config.NewLogger(dir, cfg.LogRetentionDays)
 		if loggerErr == nil {
 			a.logger = logger
@@ -223,6 +227,12 @@ func (a *App) ScanJunk(categories []string) (cleaner.ScanResult, error) {
 	a.mu.Unlock()
 	if err != nil {
 		cancel()
+		a.mu.Lock()
+		if a.activeTaskID == taskID {
+			a.cancelScan = nil
+			a.activeTaskID = ""
+		}
+		a.mu.Unlock()
 		return cleaner.ScanResult{}, err
 	}
 	var enabledRules []cleaner.Rule
@@ -320,19 +330,24 @@ func (a *App) CleanJunk(ruleIDs []string) (cleaner.CleanReport, error) {
 }
 
 func (a *App) ScanLargeFiles(req LargeFilesRequest) (largefiles.Result, error) {
+	taskID := fmt.Sprintf("large-%d", a.scanSeq.Add(1))
 	a.mu.Lock()
 	if a.cancelLargeFiles != nil {
 		a.cancelLargeFiles()
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.cancelLargeFiles = cancel
+	a.largeFilesTaskID = taskID
 	policy := a.policy
 	exclusions := append([]string{}, a.cfg.Exclusions...)
 	a.mu.Unlock()
 	defer func() {
 		cancel()
 		a.mu.Lock()
-		a.cancelLargeFiles = nil
+		if a.largeFilesTaskID == taskID {
+			a.cancelLargeFiles = nil
+			a.largeFilesTaskID = ""
+		}
 		a.mu.Unlock()
 	}()
 
@@ -355,19 +370,24 @@ func (a *App) ScanLargeFiles(req LargeFilesRequest) (largefiles.Result, error) {
 }
 
 func (a *App) ScanDuplicates(req DuplicatesRequest) (duplicates.Result, error) {
+	taskID := fmt.Sprintf("dup-%d", a.scanSeq.Add(1))
 	a.mu.Lock()
 	if a.cancelDuplicates != nil {
 		a.cancelDuplicates()
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.cancelDuplicates = cancel
+	a.duplicatesTaskID = taskID
 	policy := a.policy
 	exclusions := append([]string{}, a.cfg.Exclusions...)
 	a.mu.Unlock()
 	defer func() {
 		cancel()
 		a.mu.Lock()
-		a.cancelDuplicates = nil
+		if a.duplicatesTaskID == taskID {
+			a.cancelDuplicates = nil
+			a.duplicatesTaskID = ""
+		}
 		a.mu.Unlock()
 	}()
 
@@ -401,9 +421,14 @@ func (a *App) addSessionPaths(paths []string) {
 		}
 	}
 	if len(a.fileSession)+len(paths) > 10000 {
+		// Keep the current scan's paths rather than stale entries from older
+		// scans, then enforce the cap during insertion below.
 		a.fileSession = map[string]time.Time{}
 	}
 	for _, path := range paths {
+		if len(a.fileSession) >= 10000 {
+			break
+		}
 		canonical, err := safety.CanonicalPath(path)
 		if err != nil {
 			continue
@@ -458,10 +483,16 @@ func (a *App) DeleteFiles(paths []string) (cleaner.CleanReport, error) {
 		seen[canonical] = true
 		if !a.sessionAllows(canonical, time.Now()) {
 			addReportSkipped(&report, canonical, "文件不在本次扫描结果中", 0)
+			if logger != nil {
+				logger.LogClean("user.files", canonical, 0, "blocked", "文件不在本次扫描结果中")
+			}
 			continue
 		}
 		if err := policy.ValidateStandaloneFile(canonical); err != nil {
 			addReportSkipped(&report, canonical, err.Error(), 0)
+			if logger != nil {
+				logger.LogClean("user.files", canonical, 0, "blocked", err.Error())
+			}
 			continue
 		}
 		info, err := os.Lstat(canonical)
