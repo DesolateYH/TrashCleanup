@@ -28,6 +28,7 @@ const result = ref<duplicates.Result | null>(null);
 const selected = ref<Set<string>>(new Set());
 const showConfirm = ref(false);
 const errorMessage = ref("");
+const warningMessage = ref("");
 const report = ref<cleaner.CleanReport | null>(null);
 
 // store.init() may still be in flight on first mount, so apply the configured
@@ -109,6 +110,7 @@ async function scan() {
     return;
   }
   errorMessage.value = "";
+  warningMessage.value = "";
   scanning.value = true;
   progress.value = null;
   result.value = null;
@@ -148,22 +150,34 @@ async function confirmDelete() {
   }
   const paths = submitted.map((file) => file.path);
   errorMessage.value = "";
+  warningMessage.value = "";
   deleting.value = true;
   try {
     const cleanReport = await DeleteFiles(paths);
     report.value = cleanReport;
     const skippedPaths = new Set((cleanReport.skipped ?? []).map((item) => item.path));
-    const removed = new Set(paths.filter((path) => !skippedPaths.has(path)));
-    if (result.value) {
-      // Remove only files the backend actually deleted; skipped files stay in
-      // their group so a failed deletion is still visible. Groups with fewer
-      // than two remaining copies are no longer duplicates and disappear.
-      for (const group of result.value.groups) {
-        group.files = group.files.filter((file) => !removed.has(file.path));
+    const skippedDetails = cleanReport.skipped?.length ?? 0;
+    const skippedTotal = cleanReport.skippedCount ?? 0;
+    // Skip details are truncated by the backend. When the operation was
+    // canceled or the detail list is incomplete we cannot tell which paths were
+    // actually removed, so keep the groups and selection instead of claiming
+    // files were deleted.
+    if (cleanReport.canceled || skippedTotal > skippedDetails) {
+      warningMessage.value = "部分结果无法确认，请重新扫描后重试。";
+    } else {
+      const removed = new Set(paths.filter((path) => !skippedPaths.has(path)));
+      if (result.value) {
+        // Remove only files the backend actually deleted; skipped files stay
+        // in their group so a failed deletion is still visible. Groups with
+        // fewer than two remaining copies are no longer duplicates and
+        // disappear.
+        for (const group of result.value.groups) {
+          group.files = group.files.filter((file) => !removed.has(file.path));
+        }
+        result.value.groups = result.value.groups.filter((group) => group.files.length >= 2);
       }
-      result.value.groups = result.value.groups.filter((group) => group.files.length >= 2);
+      selected.value = new Set();
     }
-    selected.value = new Set();
     showConfirm.value = false;
   } catch (error) {
     errorMessage.value = String(error);
@@ -191,6 +205,7 @@ async function locate(path: string) {
     </header>
 
     <div v-if="errorMessage" class="banner danger">{{ errorMessage }}</div>
+    <div v-if="warningMessage" class="banner warning">{{ warningMessage }}</div>
 
     <div class="toolbar-card">
       <label class="field grow">

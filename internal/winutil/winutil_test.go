@@ -30,7 +30,3 @@ func TestListDrives(t *testing.T) {
 		}
 	}
 }
-
-func TestIsAdminReturnsBool(t *testing.T) {
-	_ = IsAdmin()
-}

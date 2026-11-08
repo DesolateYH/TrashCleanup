@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -82,6 +83,15 @@ func Normalize(cfg Config) Config {
 	if cfg.Exclusions == nil {
 		cfg.Exclusions = []string{}
 	}
+	// Defense in depth: the matcher normalizes patterns itself, but trim and
+	// drop blank lines so saved configuration stays readable and predictable.
+	trimmedExclusions := make([]string, 0, len(cfg.Exclusions))
+	for _, exclusion := range cfg.Exclusions {
+		if trimmed := strings.TrimSpace(exclusion); trimmed != "" {
+			trimmedExclusions = append(trimmedExclusions, trimmed)
+		}
+	}
+	cfg.Exclusions = trimmedExclusions
 	for i := range cfg.CustomRules {
 		r := &cfg.CustomRules[i]
 		if r.DeleteMode == "" {

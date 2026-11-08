@@ -192,6 +192,13 @@ func (s *Scanner) scanRule(ctx context.Context, rule Rule, opts ScanOptions, emi
 			result.Skipped++
 			continue
 		}
+		// Mirror the cleaner: a globally excluded rule root (or a root under an
+		// excluded ancestor) must not contribute to the scan total, otherwise
+		// the scan preview and the actual cleanup disagree.
+		if rootExcluded(rule, opts.Exclusions, root, info.IsDir()) {
+			result.Skipped++
+			continue
+		}
 
 		var rootBytes, rootFiles int64
 		if !info.IsDir() {

@@ -30,6 +30,7 @@ const scanFoundFiles = ref(false);
 const selected = ref<Set<string>>(new Set());
 const showConfirm = ref(false);
 const errorMessage = ref("");
+const warningMessage = ref("");
 const report = ref<cleaner.CleanReport | null>(null);
 
 // store.init() may still be in flight on first mount, so apply the configured
@@ -106,6 +107,7 @@ function toggleAll() {
 
 async function scan() {
   errorMessage.value = "";
+  warningMessage.value = "";
   scanning.value = true;
   progress.value = null;
   result.value = null;
@@ -149,23 +151,34 @@ async function confirmDelete() {
   }
   const paths = submitted.map((file) => file.path);
   errorMessage.value = "";
+  warningMessage.value = "";
   deleting.value = true;
   try {
     const cleanReport = await DeleteFiles(paths);
     report.value = cleanReport;
     const skippedPaths = new Set((cleanReport.skipped ?? []).map((item) => item.path));
-    const removed = new Set(paths.filter((path) => !skippedPaths.has(path)));
-    if (result.value) {
-      const remaining = result.value.files.filter((file) => !removed.has(file.path));
-      const remainingPaths = new Set(remaining.map((file) => file.path));
-      // Keep skipped files listed; re-add their original rows if a skipped
-      // path was still filtered out above.
-      const retained = submitted.filter(
-        (file) => skippedPaths.has(file.path) && !remainingPaths.has(file.path),
-      );
-      result.value.files = [...remaining, ...retained];
+    const skippedDetails = cleanReport.skipped?.length ?? 0;
+    const skippedTotal = cleanReport.skippedCount ?? 0;
+    // Skip details are truncated by the backend. When the operation was
+    // canceled or the detail list is incomplete we cannot tell which paths were
+    // actually removed, so keep every row and the selection instead of
+    // claiming files were deleted.
+    if (cleanReport.canceled || skippedTotal > skippedDetails) {
+      warningMessage.value = "部分结果无法确认，请重新扫描后重试。";
+    } else {
+      const removed = new Set(paths.filter((path) => !skippedPaths.has(path)));
+      if (result.value) {
+        const remaining = result.value.files.filter((file) => !removed.has(file.path));
+        const remainingPaths = new Set(remaining.map((file) => file.path));
+        // Keep skipped files listed; re-add their original rows if a skipped
+        // path was still filtered out above.
+        const retained = submitted.filter(
+          (file) => skippedPaths.has(file.path) && !remainingPaths.has(file.path),
+        );
+        result.value.files = [...remaining, ...retained];
+      }
+      selected.value = new Set();
     }
-    selected.value = new Set();
     showConfirm.value = false;
   } catch (error) {
     errorMessage.value = String(error);
@@ -193,6 +206,7 @@ async function locate(path: string) {
     </header>
 
     <div v-if="errorMessage" class="banner danger">{{ errorMessage }}</div>
+    <div v-if="warningMessage" class="banner warning">{{ warningMessage }}</div>
 
     <div class="toolbar-card">
       <label class="field grow">

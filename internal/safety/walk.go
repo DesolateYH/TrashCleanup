@@ -14,6 +14,9 @@ type WalkStats struct {
 
 func WalkFiles(ctx context.Context, root string, policy *Policy, exclusions []string, fn func(path string, info os.FileInfo) error) (WalkStats, error) {
 	var stats WalkStats
+	if IsExcluded(exclusions, root) {
+		return stats, fmt.Errorf("遍历根目录 %q 被排除项覆盖", root)
+	}
 	reparse, err := HasReparseComponent(root)
 	if err != nil {
 		return stats, fmt.Errorf("检查遍历根目录 %q 失败: %w", root, err)

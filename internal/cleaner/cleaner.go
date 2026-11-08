@@ -180,10 +180,11 @@ func (c *Cleaner) cleanRule(ctx context.Context, rule Rule, opts CleanOptions, r
 }
 
 // rootExcluded reports whether the rule root itself is covered by a global
-// exclusion or by the rule's own exclude patterns. File roots also match on
-// their base name so an exact-file rule cannot bypass an exclusion.
+// exclusion (including an excluded ancestor directory) or by the rule's own
+// exclude patterns. File roots also match on their base name so an exact-file
+// rule cannot bypass an exclusion.
 func rootExcluded(rule Rule, exclusions []string, root string, isDir bool) bool {
-	if safety.MatchAny(exclusions, root) {
+	if safety.IsExcluded(exclusions, root) {
 		return true
 	}
 	if !isDir && safety.MatchAny(exclusions, filepath.Base(root)) {

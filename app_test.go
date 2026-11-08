@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"trashcleanup/internal/cleaner"
 	"trashcleanup/internal/config"
+	"trashcleanup/internal/safety"
 )
 
 func TestNormalizeCustomRulesAssignsUniqueIDs(t *testing.T) {
@@ -59,5 +63,148 @@ func TestSessionAllowList(t *testing.T) {
 	}
 	if app.sessionAllows(`C:\Temp\other.mp4`, time.Now()) {
 		t.Fatal("unknown file should not be allowed")
+	}
+}
+
+func newDeleteTestApp(t *testing.T) *App {
+	t.Helper()
+	app := NewApp()
+	app.ctx = context.Background()
+	app.policy = safety.NewPolicy()
+	app.cfg = config.Default()
+	return app
+}
+
+func writeTestFile(t *testing.T, path string) int64 {
+	t.Helper()
+	data := []byte("test-data")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return int64(len(data))
+}
+
+func TestDeleteFilesDeletesScannedTempFile(t *testing.T) {
+	app := newDeleteTestApp(t)
+	path := filepath.Join(t.TempDir(), "scanned.tmp")
+	size := writeTestFile(t, path)
+	app.addSessionPaths([]string{path})
+
+	report, err := app.DeleteFiles([]string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedFiles != 1 || report.FreedBytes != size {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("scanned file should be deleted, stat err = %v", err)
+	}
+}
+
+func TestDeleteFilesRejectsUnscannedFile(t *testing.T) {
+	app := newDeleteTestApp(t)
+	path := filepath.Join(t.TempDir(), "unscanned.tmp")
+	writeTestFile(t, path)
+
+	report, err := app.DeleteFiles([]string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedFiles != 0 || report.SkippedCount == 0 {
+		t.Fatalf("unscanned file must be skipped: %+v", report)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("unscanned file must remain: %v", err)
+	}
+}
+
+func TestDeleteFilesRejectsExpiredSessionEntry(t *testing.T) {
+	app := newDeleteTestApp(t)
+	path := filepath.Join(t.TempDir(), "expired.tmp")
+	writeTestFile(t, path)
+	app.addSessionPaths([]string{path})
+	canonical, err := safety.CanonicalPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.fileSession[canonical] = time.Now().Add(-2 * time.Hour)
+	app.mu.Unlock()
+
+	report, err := app.DeleteFiles([]string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedFiles != 0 || report.SkippedCount == 0 {
+		t.Fatalf("expired session entry must be skipped: %+v", report)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expired file must remain: %v", err)
+	}
+}
+
+func TestDeleteFilesRejectsExcludedFile(t *testing.T) {
+	app := newDeleteTestApp(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "excluded.tmp")
+	writeTestFile(t, path)
+	app.addSessionPaths([]string{path})
+	// DeleteFiles compares against canonical paths; build the exclusion from
+	// the canonical directory so a short-name temp root cannot mask the check.
+	canonicalDir, err := safety.CanonicalPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.mu.Lock()
+	app.cfg.Exclusions = []string{canonicalDir + string(filepath.Separator)}
+	app.mu.Unlock()
+
+	report, err := app.DeleteFiles([]string{path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedFiles != 0 || report.SkippedCount == 0 {
+		t.Fatalf("excluded file must be skipped: %+v", report)
+	}
+	if len(report.Skipped) == 0 || report.Skipped[0].Reason != "排除项" {
+		t.Fatalf("exclusion should be reported as the reason: %+v", report.Skipped)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("excluded file must remain: %v", err)
+	}
+}
+
+func TestDeleteFilesDeduplicatesInputPaths(t *testing.T) {
+	app := newDeleteTestApp(t)
+	path := filepath.Join(t.TempDir(), "duplicate-input.tmp")
+	size := writeTestFile(t, path)
+	app.addSessionPaths([]string{path})
+
+	report, err := app.DeleteFiles([]string{path, path, path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedFiles != 1 || report.FreedBytes != size || report.SkippedCount != 0 {
+		t.Fatalf("duplicate input must delete once: %+v", report)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("file should be deleted, stat err = %v", err)
+	}
+}
+
+func TestValidateCustomRulesLockedRejectsProtectedPath(t *testing.T) {
+	app := newDeleteTestApp(t)
+	protected := os.Getenv("WINDIR")
+	if protected == "" {
+		protected = `C:\Windows`
+	}
+	cfg := config.Default()
+	cfg.CustomRules = []config.CustomRule{{
+		ID: "user.1", Name: "系统目录", Paths: []string{protected},
+		Include: []string{"**/*"}, DeleteMode: "contents", Risk: "medium", Enabled: true,
+	}}
+	if err := app.validateCustomRulesLocked(cfg); err == nil {
+		t.Fatalf("custom rule rooted at protected path %q must be rejected", protected)
 	}
 }

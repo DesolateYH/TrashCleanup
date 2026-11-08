@@ -59,6 +59,66 @@ func TestScanAppliesRuleExclusions(t *testing.T) {
 	}
 }
 
+func TestScanSkipsGloballyExcludedRuleRootWithTrailingSeparator(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "a.tmp"), 100)
+
+	scanner := NewScanner(policy)
+	result, err := scanner.Scan(context.Background(), []Rule{directoryRule(root)}, ScanOptions{
+		Exclusions: []string{root + string(filepath.Separator)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TotalBytes != 0 || result.TotalFiles != 0 {
+		t.Fatalf("excluded rule root must not be scanned: %+v", result)
+	}
+	rr := result.Categories[0].Rules[0]
+	if rr.Skipped != 1 {
+		t.Fatalf("excluded rule root should be counted as skipped: %+v", rr)
+	}
+}
+
+func TestScanSkipsRuleRootUnderExcludedAncestor(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	parent := t.TempDir()
+	root := filepath.Join(parent, "cache")
+	writeTestFile(t, filepath.Join(root, "a.tmp"), 100)
+
+	scanner := NewScanner(policy)
+	result, err := scanner.Scan(context.Background(), []Rule{directoryRule(root)}, ScanOptions{
+		Exclusions: []string{parent + string(filepath.Separator)},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TotalBytes != 0 || result.TotalFiles != 0 {
+		t.Fatalf("rule root under excluded ancestor must not be scanned: %+v", result)
+	}
+}
+
+func TestScanSkipsRuleExcludedRuleRoot(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "a.tmp"), 100)
+	rule := directoryRule(root)
+	rule.Exclude = []string{root + string(filepath.Separator)}
+
+	scanner := NewScanner(policy)
+	result, err := scanner.Scan(context.Background(), []Rule{rule}, ScanOptions{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TotalBytes != 0 || result.TotalFiles != 0 {
+		t.Fatalf("rule-excluded root must not be scanned: %+v", result)
+	}
+	rr := result.Categories[0].Rules[0]
+	if rr.Skipped != 1 {
+		t.Fatalf("rule-excluded root should be counted as skipped: %+v", rr)
+	}
+}
+
 func TestScanFileModeInclude(t *testing.T) {
 	policy := newCleanerTestPolicy(t)
 	root := t.TempDir()

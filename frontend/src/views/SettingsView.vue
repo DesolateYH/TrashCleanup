@@ -264,7 +264,7 @@ async function elevate() {
       <section class="settings-section">
         <h2>排除项</h2>
         <label class="field">
-          <span>每行一个路径或通配符，扫描与清理都会跳过</span>
+          <span>每行一个路径或通配符（末尾分隔符会自动忽略），扫描、清理与大文件/重复文件扫描都会跳过</span>
           <textarea v-model="exclusionsText" rows="5" placeholder="%USERPROFILE%\Downloads\keep&#10;D:\Projects\important"></textarea>
         </label>
       </section>

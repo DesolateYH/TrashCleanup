@@ -464,6 +464,7 @@ func (a *App) DeleteFiles(paths []string) (cleaner.CleanReport, error) {
 	a.mu.Lock()
 	policy := a.policy
 	logger := a.logger
+	exclusions := append([]string{}, a.cfg.Exclusions...)
 	a.mu.Unlock()
 
 	seen := map[string]bool{}
@@ -481,6 +482,13 @@ func (a *App) DeleteFiles(paths []string) (cleaner.CleanReport, error) {
 			continue
 		}
 		seen[canonical] = true
+		if safety.IsExcluded(exclusions, canonical) {
+			addReportSkipped(&report, canonical, "排除项", 0)
+			if logger != nil {
+				logger.LogClean("user.files", canonical, 0, "blocked", "排除项")
+			}
+			continue
+		}
 		if !a.sessionAllows(canonical, time.Now()) {
 			addReportSkipped(&report, canonical, "文件不在本次扫描结果中", 0)
 			if logger != nil {

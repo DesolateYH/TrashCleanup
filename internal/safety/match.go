@@ -66,17 +66,30 @@ func isASCIIAlpha(b byte) bool {
 }
 
 func normalizePath(value string) (string, error) {
-	expanded := strings.TrimSpace(ExpandEnv(value))
-	if expanded == "" {
+	expanded := ExpandEnv(value)
+	trimmed := strings.TrimSpace(expanded)
+	if trimmed == "" {
 		return "", fmt.Errorf("路径为空")
 	}
 	if runtime.GOOS == "windows" {
 		// Windows accepts forward slashes; normalizing first makes
 		// `//?/...` and `//./...` behave like `\\?\...` and `\\.\...`.
 		expanded = strings.ReplaceAll(expanded, "/", `\`)
+		// Inspect the untrimmed form: a trailing space is itself a Win32 alias
+		// and must be rejected instead of being silently resolved by trimming.
+		if err := rejectWin32AliasComponents(expanded); err != nil {
+			return "", err
+		}
+		trimmed = strings.ReplaceAll(trimmed, "/", `\`)
 	}
-	cleaned, err := trimNamespacePrefixes(expanded)
+	cleaned, err := trimNamespacePrefixes(trimmed)
 	if err != nil {
+		return "", err
+	}
+	// Check before filepath.Abs: on Windows Abs calls GetFullPathName, which
+	// can silently rewrite an alias component (`real.` -> `real`) before the
+	// post-clean check below sees it.
+	if err := rejectWin32AliasComponents(cleaned); err != nil {
 		return "", err
 	}
 	abs, err := filepath.Abs(cleaned)
@@ -89,10 +102,34 @@ func normalizePath(value string) (string, error) {
 		return "", err
 	}
 	abs = filepath.Clean(abs)
+	if err := rejectWin32AliasComponents(abs); err != nil {
+		return "", err
+	}
 	if !filepath.IsAbs(abs) || filepath.VolumeName(abs) == "" {
 		return "", fmt.Errorf("路径 %q 不是带卷的绝对路径", value)
 	}
 	return abs, nil
+}
+
+// rejectWin32AliasComponents rejects path components whose name ends with a
+// dot or a space. Win32 silently trims those suffixes when resolving names, so
+// `C:\Windows.\System32` reaches `C:\Windows\System32` while evading lexical
+// protection checks. Legitimate paths cannot normally carry such names, so
+// failing closed here closes the verified alias bypass without a handle query
+// per path.
+func rejectWin32AliasComponents(value string) error {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	for _, segment := range strings.Split(value, string(filepath.Separator)) {
+		if segment == "" || segment == "." || segment == ".." {
+			continue
+		}
+		if strings.HasSuffix(segment, ".") || strings.HasSuffix(segment, " ") {
+			return fmt.Errorf("路径包含 Win32 别名组件（以点或空格结尾）: %q", value)
+		}
+	}
+	return nil
 }
 
 func ExpandPath(pattern string) (string, error) {
@@ -151,6 +188,24 @@ func normalizeMatch(s string) string {
 	return s
 }
 
+// NormalizePattern normalizes an exclusion/include glob pattern so that
+// patterns written with a trailing separator or environment variable behave
+// like the paths they describe: `%VAR%` is expanded, surrounding whitespace is
+// trimmed, filepath.Clean removes trailing separators (and `.`/`..`
+// components), separators become slashes, and Windows matching is lowercased.
+// Glob tokens (`*`, `?`, brackets) are preserved. Empty input yields "".
+func NormalizePattern(pattern string) string {
+	pattern = strings.TrimSpace(ExpandEnv(pattern))
+	if pattern == "" {
+		return ""
+	}
+	pattern = filepath.ToSlash(filepath.Clean(pattern))
+	if runtime.GOOS == "windows" {
+		pattern = strings.ToLower(pattern)
+	}
+	return pattern
+}
+
 func MatchSegment(pattern, name string) bool {
 	ok, err := path.Match(normalizeMatch(pattern), normalizeMatch(name))
 	return err == nil && ok
@@ -201,7 +256,7 @@ func globToRegexpCached(glob string) (*regexp.Regexp, error) {
 }
 
 func MatchPath(pattern, target string) bool {
-	pat := normalizeMatch(pattern)
+	pat := NormalizePattern(pattern)
 	tgt := normalizeMatch(target)
 	if pat == "" {
 		return false
@@ -222,11 +277,35 @@ func MatchPath(pattern, target string) bool {
 
 func MatchAny(patterns []string, target string) bool {
 	for _, pattern := range patterns {
-		if MatchPath(ExpandEnv(pattern), target) {
+		if MatchPath(pattern, target) {
 			return true
 		}
 	}
 	return false
+}
+
+// IsExcluded reports whether target or any of its ancestors matches one of
+// the exclusion patterns. Matching ancestors means excluding a directory also
+// protects every path beneath it, and a pattern written with a trailing
+// separator still protects that directory.
+func IsExcluded(patterns []string, target string) bool {
+	if len(patterns) == 0 {
+		return false
+	}
+	cleaned := filepath.Clean(target)
+	if cleaned == "" || cleaned == "." {
+		return false
+	}
+	for {
+		if MatchAny(patterns, cleaned) {
+			return true
+		}
+		parent := filepath.Dir(cleaned)
+		if parent == cleaned {
+			return false
+		}
+		cleaned = parent
+	}
 }
 
 func MatchRulePath(patterns []string, root, target string) bool {
@@ -240,7 +319,7 @@ func MatchRulePath(patterns []string, root, target string) bool {
 	}
 	absSlash := filepath.ToSlash(target)
 	for _, pattern := range patterns {
-		expanded := ExpandEnv(pattern)
+		expanded := NormalizePattern(pattern)
 		if expanded == "" {
 			continue
 		}

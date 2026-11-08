@@ -3,6 +3,7 @@ package safety
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -172,6 +173,88 @@ func TestMatchPathDoubleStarSegmentBoundary(t *testing.T) {
 				t.Fatalf("MatchPath(%q, %q) = %v, want %v", tt.pattern, tt.target, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestNormalizePatternExpandsCleansAndLowercases(t *testing.T) {
+	keep := filepath.Join(t.TempDir(), "keep")
+	t.Setenv("TRASH_TEST_KEEP", keep)
+	want := filepath.ToSlash(keep)
+	if runtime.GOOS == "windows" {
+		want = strings.ToLower(want)
+	}
+	tests := []struct {
+		name    string
+		pattern string
+		want    string
+	}{
+		{"empty", "", ""},
+		{"blank", "   ", ""},
+		{"trailing backslash", keep + `\`, want},
+		{"trailing slash", keep + `/`, want},
+		{"environment variable", `%TRASH_TEST_KEEP%\`, want},
+		{"surrounding whitespace", "  " + keep + `\  `, want},
+		{"glob tokens preserved", `C:\Cache\**\keep\`, `c:/cache/**/keep`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := NormalizePattern(tt.pattern)
+			expected := tt.want
+			if runtime.GOOS == "windows" {
+				expected = strings.ToLower(expected)
+			}
+			if got != expected {
+				t.Fatalf("NormalizePattern(%q) = %q, want %q", tt.pattern, got, expected)
+			}
+		})
+	}
+}
+
+func TestExclusionPatternsWithTrailingSeparatorsProtectTrees(t *testing.T) {
+	root := t.TempDir()
+	keep := filepath.Join(root, "keep")
+	secret := filepath.Join(keep, "nested", "secret.txt")
+	if err := os.MkdirAll(filepath.Dir(secret), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRASH_TEST_KEEP", keep)
+
+	patterns := []string{
+		keep + `\`,
+		keep + `/`,
+		filepath.ToSlash(keep) + `/`,
+		`%TRASH_TEST_KEEP%\`,
+		filepath.Join(root, `**`, `keep`) + `\`,
+		`**/keep/`,
+	}
+	for _, pattern := range patterns {
+		if !MatchAny([]string{pattern}, keep) {
+			t.Errorf("pattern %q does not match the directory %q", pattern, keep)
+		}
+		if !IsExcluded([]string{pattern}, secret) {
+			t.Errorf("pattern %q does not protect descendant %q", pattern, secret)
+		}
+	}
+	if IsExcluded(patterns, filepath.Join(root, "keeper", "a.txt")) {
+		t.Fatal("similar directory name must not be treated as excluded")
+	}
+}
+
+func TestIsExcludedChecksAncestors(t *testing.T) {
+	root := t.TempDir()
+	excluded := filepath.Join(root, "cache")
+	inner := filepath.Join(excluded, "a", "b.tmp")
+	if !IsExcluded([]string{excluded + string(filepath.Separator)}, inner) {
+		t.Fatal("excluded ancestor must protect descendants")
+	}
+	if IsExcluded(nil, inner) {
+		t.Fatal("nil patterns must not exclude anything")
+	}
+	if IsExcluded([]string{excluded}, filepath.Join(root, "cache2", "b.tmp")) {
+		t.Fatal("similar sibling name must not be excluded")
 	}
 }
 

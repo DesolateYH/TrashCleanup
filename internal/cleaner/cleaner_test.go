@@ -274,6 +274,52 @@ func TestCleanSkipsGloballyExcludedRuleRoot(t *testing.T) {
 	}
 }
 
+func TestCleanSkipsGloballyExcludedRuleRootWithTrailingSeparator(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	root := t.TempDir()
+	target := filepath.Join(root, "a.tmp")
+	writeTestFile(t, target, 100)
+
+	cleaner := NewCleaner(policy, nil)
+	report, err := cleaner.Clean(context.Background(), []Rule{directoryRule(root)}, []string{"test.rule"}, CleanOptions{
+		Exclusions: []string{root + string(filepath.Separator)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.FreedBytes != 0 || report.DeletedFiles != 0 {
+		t.Fatalf("excluded rule root with trailing separator must not be cleaned: %+v", report)
+	}
+	if report.SkippedCount == 0 {
+		t.Fatalf("excluded rule root should be reported: %+v", report)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("file under excluded root must remain: %v", err)
+	}
+}
+
+func TestCleanSkipsRuleRootUnderExcludedAncestor(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	parent := t.TempDir()
+	root := filepath.Join(parent, "cache")
+	target := filepath.Join(root, "a.tmp")
+	writeTestFile(t, target, 100)
+
+	cleaner := NewCleaner(policy, nil)
+	report, err := cleaner.Clean(context.Background(), []Rule{directoryRule(root)}, []string{"test.rule"}, CleanOptions{
+		Exclusions: []string{parent + string(filepath.Separator)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.FreedBytes != 0 || report.DeletedFiles != 0 {
+		t.Fatalf("rule root under excluded ancestor must not be cleaned: %+v", report)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("file under excluded ancestor must remain: %v", err)
+	}
+}
+
 func TestCleanSkipsRuleExcludedRuleRoot(t *testing.T) {
 	policy := newCleanerTestPolicy(t)
 	root := t.TempDir()

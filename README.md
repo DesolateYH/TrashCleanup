@@ -35,6 +35,9 @@ go install github.com/wailsapp/wails/v2/cmd/wails@latest
 # 安装前端依赖
 cd frontend && npm install && cd ..
 
+# 构建前端静态资源（main.go 通过 go:embed 嵌入 frontend/dist，测试前必须先构建）
+cd frontend && npm run build && cd ..
+
 # 开发模式（热更新）
 wails dev
 

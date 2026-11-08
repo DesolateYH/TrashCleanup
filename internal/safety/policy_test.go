@@ -104,6 +104,26 @@ func TestValidateExactTargetAllowsTrustedSystemFile(t *testing.T) {
 	}
 }
 
+func TestWin32TrailingDotAndSpaceAliasesRejected(t *testing.T) {
+	p := newTestPolicy(t)
+	real := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{real + ".", real + " "} {
+		if resolved, err := CanonicalPath(alias); err == nil {
+			t.Fatalf("CanonicalPath(%q) must reject a Win32 alias, got %q", alias, resolved)
+		}
+		if err := p.ValidateRuleRoot(alias, false); err == nil {
+			t.Fatalf("ValidateRuleRoot(%q) must reject a Win32 alias", alias)
+		}
+	}
+	// A trailing-dot component in the middle of the path is equally an alias.
+	if _, err := CanonicalPath(filepath.Join(real+".", "child")); err == nil {
+		t.Fatal("CanonicalPath must reject an intermediate Win32 alias component")
+	}
+}
+
 func TestJunctionIsDetectedAndRejected(t *testing.T) {
 	p := newTestPolicy(t)
 	root := t.TempDir()
