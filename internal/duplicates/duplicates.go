@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"trashcleanup/internal/safety"
@@ -48,6 +50,78 @@ type Result struct {
 	DurationMS     int64   `json:"durationMs"`
 }
 
+// canonicalRoots normalizes roots with safety.CanonicalPath and drops any root
+// that duplicates or is nested inside another requested root, so overlapping
+// request roots cannot enumerate the same file twice. The containment check is
+// order-independent: the outermost root wins regardless of request order.
+// filepath.Rel compares Windows path components case-insensitively.
+func canonicalRoots(roots []string) ([]string, error) {
+	canonical := make([]string, 0, len(roots))
+	seen := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		normalized, err := safety.CanonicalPath(root)
+		if err != nil {
+			return nil, err
+		}
+		key := strings.ToLower(normalized)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		canonical = append(canonical, normalized)
+	}
+	accepted := make([]string, 0, len(canonical))
+	for i, candidate := range canonical {
+		covered := false
+		for j, other := range canonical {
+			if i != j && pathWithin(candidate, other) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			accepted = append(accepted, candidate)
+		}
+	}
+	return accepted, nil
+}
+
+func pathWithin(path, root string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	rel = strings.ToLower(rel)
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// canonicalExclusions normalizes exclusion entries so they match the canonical
+// paths returned by WalkFiles (e.g. 8.3 short names become long names). Blank
+// entries are dropped, and an entry that cannot be normalized keeps its
+// original form.
+func canonicalExclusions(exclusions []string) []string {
+	out := make([]string, 0, len(exclusions))
+	for _, exclusion := range exclusions {
+		if strings.TrimSpace(exclusion) == "" {
+			continue
+		}
+		canonical, err := safety.CanonicalPath(exclusion)
+		if err != nil {
+			out = append(out, exclusion)
+			continue
+		}
+		out = append(out, canonical)
+	}
+	return out
+}
+
+func firstPath(group Group) string {
+	if len(group.Files) == 0 {
+		return ""
+	}
+	return group.Files[0].Path
+}
+
 func hashFile(path string, limit int64) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -80,6 +154,11 @@ func Scan(ctx context.Context, policy *safety.Policy, opts Options, onProgress f
 	}
 
 	result := Result{Groups: []Group{}}
+	roots, err := canonicalRoots(roots)
+	if err != nil {
+		return result, err
+	}
+	exclusions := canonicalExclusions(opts.Exclusions)
 	bySize := map[int64][]string{}
 	var lastEmit time.Time
 	emit := func(scanned, hashed int64, path string) {
@@ -94,19 +173,15 @@ func Scan(ctx context.Context, policy *safety.Policy, opts Options, onProgress f
 		onProgress(Progress{ScannedFiles: scanned, HashedFiles: hashed, CurrentPath: path})
 	}
 
-	for _, root := range roots {
-		canonical, err := safety.ExpandPath(root)
-		if err != nil {
-			return result, err
-		}
+	for _, canonical := range roots {
 		info, err := os.Stat(canonical)
 		if err != nil {
 			return result, err
 		}
 		if !info.IsDir() {
-			return result, fmt.Errorf("%q 不是目录", root)
+			return result, fmt.Errorf("%q 不是目录", canonical)
 		}
-		_, err = safety.WalkFiles(ctx, canonical, policy, opts.Exclusions, func(path string, info os.FileInfo) error {
+		_, err = safety.WalkFiles(ctx, canonical, policy, exclusions, func(path string, info os.FileInfo) error {
 			if info.Size() < opts.MinSizeBytes {
 				return nil
 			}
@@ -116,7 +191,10 @@ func Scan(ctx context.Context, policy *safety.Policy, opts Options, onProgress f
 			return nil
 		})
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
+			// A canceled or expired context returns a partial result rather
+			// than a fatal error. context.DeadlineExceeded surfaces through
+			// ctx.Err(); WalkFiles only returns it once the context is done.
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				result.Canceled = true
 				break
 			}
@@ -189,12 +267,19 @@ func Scan(ctx context.Context, policy *safety.Policy, opts Options, onProgress f
 	}
 
 	sort.Slice(result.Groups, func(i, j int) bool {
-		wasteI := result.Groups[i].Size * int64(len(result.Groups[i].Files)-1)
-		wasteJ := result.Groups[j].Size * int64(len(result.Groups[j].Files)-1)
-		if wasteI == wasteJ {
-			return result.Groups[i].Size > result.Groups[j].Size
+		gi, gj := result.Groups[i], result.Groups[j]
+		wasteI := gi.Size * int64(len(gi.Files)-1)
+		wasteJ := gj.Size * int64(len(gj.Files)-1)
+		if wasteI != wasteJ {
+			return wasteI > wasteJ
 		}
-		return wasteI > wasteJ
+		if gi.Size != gj.Size {
+			return gi.Size > gj.Size
+		}
+		if gi.Hash != gj.Hash {
+			return gi.Hash < gj.Hash
+		}
+		return firstPath(gi) < firstPath(gj)
 	})
 	result.DurationMS = time.Since(start).Milliseconds()
 	return result, nil
