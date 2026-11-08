@@ -2,6 +2,7 @@ package cleaner
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"trashcleanup/internal/config"
+	"trashcleanup/internal/safety"
 )
 
 func TestCleanDeletesContentsAndKeepsRoot(t *testing.T) {
@@ -242,5 +244,140 @@ func TestCleanRecycleBinWithInjectedFakes(t *testing.T) {
 	}
 	if !emptyCalled || report.FreedBytes != 1000 || report.DeletedEntries != 1 {
 		t.Fatalf("unexpected recycle report: %+v (called=%v)", report, emptyCalled)
+	}
+}
+
+func TestCleanSkipsGloballyExcludedRuleRoot(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	root := t.TempDir()
+	target := filepath.Join(root, "a.tmp")
+	writeTestFile(t, target, 100)
+
+	cleaner := NewCleaner(policy, nil)
+	report, err := cleaner.Clean(context.Background(), []Rule{directoryRule(root)}, []string{"test.rule"}, CleanOptions{
+		Exclusions: []string{root},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.FreedBytes != 0 || report.DeletedFiles != 0 {
+		t.Fatalf("excluded rule root must not be cleaned: %+v", report)
+	}
+	if report.SkippedCount == 0 || len(report.Skipped) == 0 {
+		t.Fatalf("excluded rule root should be reported: %+v", report)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("file under excluded root must remain: %v", err)
+	}
+	if _, err := os.Stat(root); err != nil {
+		t.Fatalf("excluded rule root must remain: %v", err)
+	}
+}
+
+func TestCleanSkipsRuleExcludedRuleRoot(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	root := t.TempDir()
+	target := filepath.Join(root, "a.tmp")
+	writeTestFile(t, target, 100)
+	rule := directoryRule(root)
+	rule.Exclude = []string{root}
+
+	cleaner := NewCleaner(policy, nil)
+	report, err := cleaner.Clean(context.Background(), []Rule{rule}, []string{"test.rule"}, CleanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.FreedBytes != 0 || report.DeletedFiles != 0 {
+		t.Fatalf("rule-excluded root must not be cleaned: %+v", report)
+	}
+	if report.SkippedCount == 0 {
+		t.Fatalf("rule-excluded root should be reported: %+v", report)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("file under rule-excluded root must remain: %v", err)
+	}
+}
+
+func TestCleanSkipsGloballyExcludedFileRoot(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	path := filepath.Join(t.TempDir(), "MEMORY.DMP")
+	writeTestFile(t, path, 100)
+	rule := directoryRule(path)
+	rule.DeleteMode = DeleteFiles
+	rule.Include = []string{"**/*"}
+
+	cleaner := NewCleaner(policy, nil)
+	report, err := cleaner.Clean(context.Background(), []Rule{rule}, []string{"test.rule"}, CleanOptions{
+		Exclusions: []string{path},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.FreedBytes != 0 || report.DeletedFiles != 0 {
+		t.Fatalf("excluded exact-file target must not be cleaned: %+v", report)
+	}
+	if report.SkippedCount == 0 {
+		t.Fatalf("excluded exact-file target should be reported: %+v", report)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("excluded exact-file target must remain: %v", err)
+	}
+}
+
+func TestCleanFailsClosedOnReparseQueryError(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	root := t.TempDir()
+	sub := filepath.Join(root, "sub")
+	inside := filepath.Join(sub, "inner.tmp")
+	writeTestFile(t, inside, 100)
+	writeTestFile(t, filepath.Join(root, "top.tmp"), 50)
+
+	cleaner := NewCleaner(policy, nil)
+	cleaner.isReparse = func(path string) (bool, error) {
+		if path == sub {
+			return false, errors.New("模拟属性查询失败")
+		}
+		return safety.IsReparsePoint(path)
+	}
+	report, err := cleaner.Clean(context.Background(), []Rule{directoryRule(root)}, []string{"test.rule"}, CleanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.FreedBytes != 50 || report.DeletedFiles != 1 {
+		t.Fatalf("unqueryable subdirectory must not be descended: %+v", report)
+	}
+	if report.SkippedCount == 0 {
+		t.Fatalf("unqueryable subdirectory should be reported: %+v", report)
+	}
+	if _, err := os.Stat(inside); err != nil {
+		t.Fatalf("content of unqueryable subdirectory must remain: %v", err)
+	}
+	if _, err := os.Stat(sub); err != nil {
+		t.Fatalf("unqueryable subdirectory must remain: %v", err)
+	}
+}
+
+func TestCleanIgnoresNonEmptyDirectoryRemoval(t *testing.T) {
+	policy := newCleanerTestPolicy(t)
+	root := t.TempDir()
+	writeTestFile(t, filepath.Join(root, "a.tmp"), 100)
+	keepDir := filepath.Join(root, "keep")
+	writeTestFile(t, filepath.Join(keepDir, "secret.tmp"), 500)
+	rule := directoryRule(root)
+	rule.Exclude = []string{"**/keep/**"}
+
+	cleaner := NewCleaner(policy, nil)
+	report, err := cleaner.Clean(context.Background(), []Rule{rule}, []string{"test.rule"}, CleanOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.FreedBytes != 100 {
+		t.Fatalf("unexpected freed bytes: %+v", report)
+	}
+	if report.SkippedCount != 0 {
+		t.Fatalf("non-empty directory removal must not be reported as skipped: %+v", report)
+	}
+	if _, err := os.Stat(filepath.Join(keepDir, "secret.tmp")); err != nil {
+		t.Fatalf("excluded file must remain: %v", err)
 	}
 }

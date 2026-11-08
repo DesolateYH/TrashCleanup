@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"syscall"
 	"time"
 
 	"trashcleanup/internal/config"
@@ -19,12 +20,14 @@ type Cleaner struct {
 	logger       *config.Logger
 	recycleInfo  func() (RecycleBinInfo, error)
 	emptyRecycle func() error
+	isReparse    func(string) (bool, error)
 }
 
 func NewCleaner(policy *safety.Policy, logger *config.Logger) *Cleaner {
 	return &Cleaner{
 		policy: policy, logger: logger,
 		recycleInfo: QueryRecycleBin, emptyRecycle: EmptyRecycleBin,
+		isReparse: safety.IsReparsePoint,
 	}
 }
 
@@ -130,8 +133,17 @@ func (c *Cleaner) cleanRule(ctx context.Context, rule Rule, opts CleanOptions, r
 			report.Errors = appendError(report.Errors, fmt.Errorf("%s: %w", root, err))
 			continue
 		}
-		if reparse, _ := safety.IsReparsePoint(root); reparse {
+		reparse, err := c.isReparse(root)
+		if err != nil {
+			c.skip(rule, root, 0, "无法检查重解析点: "+err.Error(), report)
+			continue
+		}
+		if reparse {
 			c.skip(rule, root, 0, "重解析点/符号链接", report)
+			continue
+		}
+		if rootExcluded(rule, opts.Exclusions, root, info.IsDir()) {
+			c.skip(rule, root, 0, "排除项", report)
 			continue
 		}
 		if !info.IsDir() {
@@ -142,7 +154,7 @@ func (c *Cleaner) cleanRule(ctx context.Context, rule Rule, opts CleanOptions, r
 			continue
 		}
 
-		files, dirs := c.collectTargets(ctx, root, rule, opts.Exclusions)
+		files, dirs := c.collectTargets(ctx, root, rule, opts.Exclusions, report)
 		for _, file := range files {
 			if ctx.Err() != nil {
 				report.Canceled = true
@@ -161,18 +173,42 @@ func (c *Cleaner) cleanRule(ctx context.Context, rule Rule, opts CleanOptions, r
 		if rule.DeleteMode == DeleteContents {
 			sort.Slice(dirs, func(i, j int) bool { return len(dirs[i]) > len(dirs[j]) })
 			for _, dir := range dirs {
-				_ = os.Remove(dir)
+				c.removeDir(rule, dir, report)
 			}
 		}
 	}
 }
 
-func (c *Cleaner) collectTargets(ctx context.Context, root string, rule Rule, exclusions []string) (files, dirs []string) {
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+// rootExcluded reports whether the rule root itself is covered by a global
+// exclusion or by the rule's own exclude patterns. File roots also match on
+// their base name so an exact-file rule cannot bypass an exclusion.
+func rootExcluded(rule Rule, exclusions []string, root string, isDir bool) bool {
+	if safety.MatchAny(exclusions, root) {
+		return true
+	}
+	if !isDir && safety.MatchAny(exclusions, filepath.Base(root)) {
+		return true
+	}
+	if len(rule.Exclude) == 0 {
+		return false
+	}
+	if safety.MatchAny(rule.Exclude, root) || safety.MatchRulePath(rule.Exclude, root, root) {
+		return true
+	}
+	return !isDir && safety.MatchAny(rule.Exclude, filepath.Base(root))
+}
+
+func (c *Cleaner) collectTargets(ctx context.Context, root string, rule Rule, exclusions []string, report *CleanReport) (files, dirs []string) {
+	unreadable := map[string]bool{}
+	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return filepath.SkipAll
 		}
-		if walkErr != nil {
+		if err != nil {
+			// Record the failure instead of silently pretending the subtree
+			// was clean; unreadable directories are never descended into.
+			unreadable[path] = true
+			c.skip(rule, path, 0, "无法访问: "+err.Error(), report)
 			return nil
 		}
 		if path == root {
@@ -185,7 +221,14 @@ func (c *Cleaner) collectTargets(ctx context.Context, root string, rule Rule, ex
 			return nil
 		}
 		if d.IsDir() {
-			if reparse, _ := safety.IsReparsePoint(path); reparse {
+			reparse, err := c.isReparse(path)
+			if err != nil {
+				// Fail closed: never descend into a directory whose reparse
+				// attribute cannot be queried.
+				c.skip(rule, path, 0, "无法检查重解析点: "+err.Error(), report)
+				return filepath.SkipDir
+			}
+			if reparse {
 				return filepath.SkipDir
 			}
 			if safety.MatchAny(exclusions, path) || safety.MatchRulePath(rule.Exclude, root, path) {
@@ -205,7 +248,33 @@ func (c *Cleaner) collectTargets(ctx context.Context, root string, rule Rule, ex
 		files = append(files, path)
 		return nil
 	})
+	if len(unreadable) > 0 {
+		// A directory that was queued before its ReadDir failed must not be
+		// removed or reported a second time.
+		filtered := dirs[:0]
+		for _, dir := range dirs {
+			if !unreadable[dir] {
+				filtered = append(filtered, dir)
+			}
+		}
+		dirs = filtered
+	}
+	if walkErr != nil && !errors.Is(walkErr, fs.ErrNotExist) {
+		report.Errors = appendError(report.Errors, fmt.Errorf("遍历 %s: %w", root, walkErr))
+		c.log(rule.ID, root, 0, "failed", walkErr.Error())
+	}
 	return files, dirs
+}
+
+func (c *Cleaner) removeDir(rule Rule, dir string, report *CleanReport) {
+	if err := os.Remove(dir); err != nil {
+		// A directory that still holds skipped files is expected; only
+		// unexpected removal failures are reported.
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ERROR_DIR_NOT_EMPTY) {
+			return
+		}
+		c.skip(rule, dir, 0, err.Error(), report)
+	}
 }
 
 func (c *Cleaner) deleteTarget(rule Rule, root, target string, size int64, standalone bool, report *CleanReport) {
