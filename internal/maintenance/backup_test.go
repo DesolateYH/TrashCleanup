@@ -268,6 +268,40 @@ func TestLoadFileRejectsJunctionBackupDir(t *testing.T) {
 	}
 }
 
+func TestLoadFileRejectsReplacedRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "store")
+	store, err := NewFileBackupStore(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := store.Create("m", "d", map[string][]byte{"a.json": []byte("real")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build an external tree that mimics the store layout, then replace the store
+	// root with a junction pointing at it. The pinned root path must reject the
+	// read even though the external file is a regular file in the redirect target.
+	external := filepath.Join(parent, "external")
+	if err := os.MkdirAll(filepath.Join(external, b.ID), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(external, b.ID, "a.json"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeJunction(root, external); err != nil {
+		t.Skipf("junction creation not permitted in this environment: %v", err)
+	}
+
+	if _, err := store.LoadFile(b.ID, "a.json"); err == nil {
+		t.Fatal("LoadFile must reject a root replaced by a junction")
+	}
+}
+
 // makeJunction creates a directory junction (mount point) using mklink /J,
 // which does not require elevation unlike symbolic links.
 func makeJunction(link, target string) error {
