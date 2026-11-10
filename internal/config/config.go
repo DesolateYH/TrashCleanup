@@ -11,9 +11,11 @@ import (
 )
 
 const (
-	ThemeSystem = "system"
-	ThemeLight  = "light"
-	ThemeDark   = "dark"
+	ThemeSystem         = "system"
+	ThemeLight          = "light"
+	ThemeDark           = "dark"
+	FileDeleteRecycle   = "recycle"
+	FileDeletePermanent = "permanent"
 )
 
 type CustomRule struct {
@@ -28,28 +30,41 @@ type CustomRule struct {
 }
 
 type Config struct {
-	Version              int          `json:"version"`
-	Theme                string       `json:"theme"`
-	DisabledRules        []string     `json:"disabledRules"`
-	EnabledRules         []string     `json:"enabledRules"`
-	CustomRules          []CustomRule `json:"customRules"`
-	Exclusions           []string     `json:"exclusions"`
-	LargeFileThresholdMB int          `json:"largeFileThresholdMB"`
-	DuplicateMinSizeMB   int          `json:"duplicateMinSizeMB"`
-	LogRetentionDays     int          `json:"logRetentionDays"`
+	Version                    int                 `json:"version"`
+	Theme                      string              `json:"theme"`
+	DisabledRules              []string            `json:"disabledRules"`
+	EnabledRules               []string            `json:"enabledRules"`
+	CustomRules                []CustomRule        `json:"customRules"`
+	Exclusions                 []string            `json:"exclusions"`
+	LargeFileThresholdMB       int                 `json:"largeFileThresholdMB"`
+	DuplicateMinSizeMB         int                 `json:"duplicateMinSizeMB"`
+	LogRetentionDays           int                 `json:"logRetentionDays"`
+	MaintenanceDisabled        []string            `json:"maintenanceDisabled"`
+	BackupRetentionDays        int                 `json:"backupRetentionDays"`
+	OldInstallerDays           int                 `json:"oldInstallerDays"`
+	ModuleRoots                map[string][]string `json:"moduleRoots"`
+	FileDeleteMode             string              `json:"fileDeleteMode"`
+	IncludeMicrosoftTasks      bool                `json:"includeMicrosoftTasks"`
+	RegistryRestorePointPrompt bool                `json:"registryRestorePointPrompt"`
 }
 
 func Default() Config {
 	return Config{
-		Version:              1,
-		Theme:                ThemeSystem,
-		DisabledRules:        []string{},
-		EnabledRules:         []string{},
-		CustomRules:          []CustomRule{},
-		Exclusions:           []string{},
-		LargeFileThresholdMB: 100,
-		DuplicateMinSizeMB:   1,
-		LogRetentionDays:     7,
+		Version:                    2,
+		Theme:                      ThemeSystem,
+		DisabledRules:              []string{},
+		EnabledRules:               []string{},
+		CustomRules:                []CustomRule{},
+		Exclusions:                 []string{},
+		LargeFileThresholdMB:       100,
+		DuplicateMinSizeMB:         1,
+		LogRetentionDays:           7,
+		MaintenanceDisabled:        []string{},
+		BackupRetentionDays:        30,
+		OldInstallerDays:           90,
+		ModuleRoots:                map[string][]string{},
+		FileDeleteMode:             FileDeleteRecycle,
+		RegistryRestorePointPrompt: true,
 	}
 }
 
@@ -57,6 +72,10 @@ func Normalize(cfg Config) Config {
 	if cfg.Version <= 0 {
 		cfg.Version = 1
 	}
+	if cfg.Version < 2 {
+		cfg.RegistryRestorePointPrompt = true
+	}
+	cfg.Version = 2
 	switch cfg.Theme {
 	case ThemeSystem, ThemeLight, ThemeDark:
 	default:
@@ -71,8 +90,23 @@ func Normalize(cfg Config) Config {
 	if cfg.LogRetentionDays <= 0 {
 		cfg.LogRetentionDays = 7
 	}
+	if cfg.BackupRetentionDays <= 0 {
+		cfg.BackupRetentionDays = 30
+	}
+	if cfg.OldInstallerDays <= 0 {
+		cfg.OldInstallerDays = 90
+	}
+	if cfg.FileDeleteMode == "" {
+		cfg.FileDeleteMode = FileDeleteRecycle
+	}
+	if cfg.ModuleRoots == nil {
+		cfg.ModuleRoots = map[string][]string{}
+	}
 	if cfg.DisabledRules == nil {
 		cfg.DisabledRules = []string{}
+	}
+	if cfg.MaintenanceDisabled == nil {
+		cfg.MaintenanceDisabled = []string{}
 	}
 	if cfg.EnabledRules == nil {
 		cfg.EnabledRules = []string{}

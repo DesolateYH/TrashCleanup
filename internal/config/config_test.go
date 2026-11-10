@@ -13,8 +13,8 @@ func TestLoadCreatesDefaultConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load() error = %v", err)
 	}
-	if cfg.Version != 1 {
-		t.Fatalf("Version = %d, want 1", cfg.Version)
+	if cfg.Version != 2 {
+		t.Fatalf("Version = %d, want 2", cfg.Version)
 	}
 	if cfg.LargeFileThresholdMB != 100 || cfg.DuplicateMinSizeMB != 1 || cfg.LogRetentionDays != 7 {
 		t.Fatalf("unexpected defaults: %+v", cfg)
@@ -76,7 +76,7 @@ func TestLoadRecoversCorruptConfig(t *testing.T) {
 func TestNormalizeFillsInvalidValues(t *testing.T) {
 	cfg := Config{Theme: "neon", LargeFileThresholdMB: -1, DuplicateMinSizeMB: 0, LogRetentionDays: 0}
 	got := Normalize(cfg)
-	if got.Version != 1 || got.Theme != ThemeSystem {
+	if got.Version != 2 || got.Theme != ThemeSystem {
 		t.Fatalf("bad header: %+v", got)
 	}
 	if got.LargeFileThresholdMB != 100 || got.DuplicateMinSizeMB != 1 || got.LogRetentionDays != 7 {
@@ -84,5 +84,28 @@ func TestNormalizeFillsInvalidValues(t *testing.T) {
 	}
 	if got.DisabledRules == nil || got.EnabledRules == nil || got.CustomRules == nil || got.Exclusions == nil {
 		t.Fatalf("slices must be non-nil: %+v", got)
+	}
+}
+
+func TestNormalizeMaintenanceDefaults(t *testing.T) {
+	cfg := Normalize(Config{})
+	if cfg.Version != 2 || cfg.BackupRetentionDays != 30 || cfg.OldInstallerDays != 90 {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+	if cfg.FileDeleteMode != FileDeleteRecycle || !cfg.RegistryRestorePointPrompt {
+		t.Fatalf("unexpected maintenance defaults: %+v", cfg)
+	}
+	if cfg.ModuleRoots == nil {
+		t.Fatal("module roots must be initialized")
+	}
+}
+
+func TestNormalizePreservesExplicitMaintenanceChoices(t *testing.T) {
+	cfg := Normalize(Config{Version: 2, RegistryRestorePointPrompt: false, FileDeleteMode: FileDeletePermanent})
+	if cfg.RegistryRestorePointPrompt {
+		t.Fatal("explicit false must be preserved")
+	}
+	if cfg.FileDeleteMode != FileDeletePermanent {
+		t.Fatal("explicit delete mode must be preserved")
 	}
 }
