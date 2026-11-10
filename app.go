@@ -32,6 +32,14 @@ type DuplicatesRequest struct {
 	MinSizeMB int      `json:"minSizeMB"`
 }
 
+// FileDeleteRequest asks DeleteFiles to remove user-selected files. Permanent
+// false (the default) moves files to the Recycle Bin; Permanent true deletes
+// them permanently via os.Remove.
+type FileDeleteRequest struct {
+	Paths     []string `json:"paths"`
+	Permanent bool     `json:"permanent"`
+}
+
 type App struct {
 	ctx context.Context
 
@@ -50,10 +58,14 @@ type App struct {
 	duplicatesTaskID string
 	scanSeq          atomic.Int64
 	fileSession      map[string]time.Time
+	recycleFn        func([]string) (winutil.RecycleResult, error)
 }
 
 func NewApp() *App {
-	return &App{fileSession: map[string]time.Time{}}
+	return &App{
+		fileSession: map[string]time.Time{},
+		recycleFn:   winutil.RecyclePaths,
+	}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -458,17 +470,18 @@ func addReportSkipped(report *cleaner.CleanReport, path, reason string, size int
 	}
 }
 
-func (a *App) DeleteFiles(paths []string) (cleaner.CleanReport, error) {
+func (a *App) DeleteFiles(req FileDeleteRequest) (cleaner.CleanReport, error) {
 	start := time.Now()
 	report := cleaner.CleanReport{Skipped: []cleaner.SkippedItem{}, Errors: []string{}}
 	a.mu.Lock()
 	policy := a.policy
 	logger := a.logger
 	exclusions := append([]string{}, a.cfg.Exclusions...)
+	recycleFn := a.recycleFn
 	a.mu.Unlock()
 
 	seen := map[string]bool{}
-	for _, raw := range paths {
+	for _, raw := range req.Paths {
 		if a.ctx.Err() != nil {
 			report.Canceled = true
 			break
@@ -508,18 +521,54 @@ func (a *App) DeleteFiles(paths []string) (cleaner.CleanReport, error) {
 			addReportSkipped(&report, canonical, err.Error(), 0)
 			continue
 		}
-		if err := os.Remove(canonical); err != nil {
+		if req.Permanent {
+			if err := os.Remove(canonical); err != nil {
+				addReportSkipped(&report, canonical, err.Error(), info.Size())
+				if logger != nil {
+					logger.LogClean("user.files", canonical, info.Size(), "skipped", err.Error())
+				}
+				continue
+			}
+			report.FreedBytes += info.Size()
+			report.DeletedFiles++
+			report.DeletedEntries++
+			if logger != nil {
+				logger.LogClean("user.files", canonical, info.Size(), "deleted", "")
+			}
+			a.mu.Lock()
+			delete(a.fileSession, canonical)
+			a.mu.Unlock()
+			continue
+		}
+
+		result, err := recycleFn([]string{canonical})
+		if err != nil {
+			addReportError(&report, err)
 			addReportSkipped(&report, canonical, err.Error(), info.Size())
 			if logger != nil {
 				logger.LogClean("user.files", canonical, info.Size(), "skipped", err.Error())
 			}
 			continue
 		}
+		if result.Recycled <= 0 {
+			reason := "未移入回收站"
+			if len(result.Errors) > 0 {
+				reason = strings.Join(result.Errors, "；")
+			}
+			addReportSkipped(&report, canonical, reason, info.Size())
+			if logger != nil {
+				logger.LogClean("user.files", canonical, info.Size(), "skipped", reason)
+			}
+			for _, e := range result.Errors {
+				addReportError(&report, fmt.Errorf("%s", e))
+			}
+			continue
+		}
 		report.FreedBytes += info.Size()
-		report.DeletedFiles++
-		report.DeletedEntries++
+		report.DeletedFiles += int64(result.Recycled)
+		report.DeletedEntries += int64(result.Recycled)
 		if logger != nil {
-			logger.LogClean("user.files", canonical, info.Size(), "deleted", "")
+			logger.LogClean("user.files", canonical, info.Size(), "recycled", "")
 		}
 		a.mu.Lock()
 		delete(a.fileSession, canonical)

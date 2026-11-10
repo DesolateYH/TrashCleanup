@@ -7,6 +7,7 @@ import (
 
 	"trashcleanup/internal/config"
 	"trashcleanup/internal/safety"
+	"trashcleanup/internal/winutil"
 )
 
 // Paths holds the well-known Windows paths maintenance modules resolve their
@@ -31,11 +32,15 @@ type Env struct {
 	Paths        Paths
 	Now          func() time.Time
 	IsAdmin      bool
+	// Recycle moves files to the Recycle Bin and returns how many succeeded;
+	// any error is reported by the caller. It must never permanently delete.
+	Recycle func([]string) (int, error)
 }
 
 // NewEnv builds an Env with the core dependencies wired. The not-yet-implemented
-// dependencies (Registry, VolumeCaches, and later Recycle/ResolveShortcut/etc.)
-// are left nil and set by later tasks.
+// dependencies (Registry, VolumeCaches, and later ResolveShortcut/etc.) are left
+// nil and set by later tasks. Recycle defaults to winutil.RecyclePaths, returning
+// only the success count.
 func NewEnv(policy *safety.Policy, logger *config.Logger, runner CommandRunner, backups BackupStore, paths Paths, isAdmin bool) *Env {
 	return &Env{
 		Policy:  policy,
@@ -45,6 +50,13 @@ func NewEnv(policy *safety.Policy, logger *config.Logger, runner CommandRunner, 
 		Paths:   paths,
 		Now:     time.Now,
 		IsAdmin: isAdmin,
+		Recycle: func(paths []string) (int, error) {
+			result, err := winutil.RecyclePaths(paths)
+			if err != nil {
+				return 0, err
+			}
+			return result.Recycled, nil
+		},
 	}
 }
 

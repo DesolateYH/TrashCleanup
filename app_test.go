@@ -11,6 +11,7 @@ import (
 	"trashcleanup/internal/cleaner"
 	"trashcleanup/internal/config"
 	"trashcleanup/internal/safety"
+	"trashcleanup/internal/winutil"
 )
 
 func TestNormalizeCustomRulesAssignsUniqueIDs(t *testing.T) {
@@ -90,7 +91,7 @@ func TestDeleteFilesDeletesScannedTempFile(t *testing.T) {
 	size := writeTestFile(t, path)
 	app.addSessionPaths([]string{path})
 
-	report, err := app.DeleteFiles([]string{path})
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path}, Permanent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,12 +103,34 @@ func TestDeleteFilesDeletesScannedTempFile(t *testing.T) {
 	}
 }
 
+func TestDeleteFilesDefaultsToRecycle(t *testing.T) {
+	app := newDeleteTestApp(t)
+	path := filepath.Join(t.TempDir(), "scanned.tmp")
+	writeTestFile(t, path)
+	app.addSessionPaths([]string{path})
+	called := false
+	app.recycleFn = func(paths []string) (winutil.RecycleResult, error) {
+		called = true
+		return winutil.RecycleResult{Recycled: len(paths)}, nil
+	}
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !called || report.DeletedFiles != 1 {
+		t.Fatalf("default delete must recycle: %+v", report)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("fake recycle must not remove the file")
+	}
+}
+
 func TestDeleteFilesRejectsUnscannedFile(t *testing.T) {
 	app := newDeleteTestApp(t)
 	path := filepath.Join(t.TempDir(), "unscanned.tmp")
 	writeTestFile(t, path)
 
-	report, err := app.DeleteFiles([]string{path})
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path}, Permanent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +155,7 @@ func TestDeleteFilesRejectsExpiredSessionEntry(t *testing.T) {
 	app.fileSession[canonical] = time.Now().Add(-2 * time.Hour)
 	app.mu.Unlock()
 
-	report, err := app.DeleteFiles([]string{path})
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path}, Permanent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +183,7 @@ func TestDeleteFilesRejectsExcludedFile(t *testing.T) {
 	app.cfg.Exclusions = []string{canonicalDir + string(filepath.Separator)}
 	app.mu.Unlock()
 
-	report, err := app.DeleteFiles([]string{path})
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path}, Permanent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +204,7 @@ func TestDeleteFilesDeduplicatesInputPaths(t *testing.T) {
 	size := writeTestFile(t, path)
 	app.addSessionPaths([]string{path})
 
-	report, err := app.DeleteFiles([]string{path, path, path})
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path, path, path}, Permanent: true})
 	if err != nil {
 		t.Fatal(err)
 	}
