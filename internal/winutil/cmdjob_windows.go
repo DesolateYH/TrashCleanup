@@ -2,9 +2,12 @@ package winutil
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -15,6 +18,12 @@ var (
 	procNtResumeProcess = ntdllDLL.NewProc("NtResumeProcess")
 )
 
+// terminationWaitTimeout bounds how long RunInJob waits for a terminated
+// command to be reaped before giving up and returning an error. It only comes
+// into play when the process ignores both job and direct termination, which
+// would otherwise leave the cancellation path blocked indefinitely.
+const terminationWaitTimeout = time.Second
+
 // RunInJob runs cmd inside a Windows Job Object so that the entire process
 // tree can be terminated atomically. The command is started suspended, assigned
 // to a job configured to kill its processes when the last handle closes, then
@@ -23,7 +32,7 @@ var (
 // timeout, cancellation, or job close. If ctx is done before the command
 // completes, the whole job is terminated. The returned error is the command's
 // wait error on normal completion, or ctx.Err() (possibly wrapping a
-// job-termination failure) when the run was cut short.
+// termination failure) when the run was cut short.
 func RunInJob(ctx context.Context, cmd *exec.Cmd) error {
 	job, err := windows.CreateJobObject(nil, nil)
 	if err != nil {
@@ -77,18 +86,52 @@ func RunInJob(ctx context.Context, cmd *exec.Cmd) error {
 	case err := <-done:
 		return err
 	case <-ctx.Done():
-		termErr := windows.TerminateJobObject(job, 1)
-		// Also kill the direct child so cmd.Wait always returns even if job
-		// termination failed and a descendant still holds an inherited I/O
-		// pipe. The command's WaitDelay (set by the runner) additionally bounds
-		// this wait.
-		_ = cmd.Process.Kill()
-		<-done
-		if termErr != nil {
-			return fmt.Errorf("terminate job: %w (context: %v)", termErr, ctx.Err())
-		}
-		return ctx.Err()
+		return terminate(ctx, job, cmd, done)
 	}
+}
+
+// terminate ends the job on cancellation. It attempts to terminate the whole
+// job and, as a fallback, the direct child, then waits a bounded time for the
+// command to be reaped. If the command cannot be reaped in time, a descriptive
+// error is returned so the cancellation path can never block indefinitely.
+func terminate(ctx context.Context, job windows.Handle, cmd *exec.Cmd, done <-chan error) error {
+	termErr := windows.TerminateJobObject(job, 1)
+	killErr := killProcess(cmd)
+
+	if !awaitReaped(done, terminationWaitTimeout) {
+		return fmt.Errorf("terminate process tree: job=%v kill=%v; command did not exit within %v (context: %v)",
+			termErr, killErr, terminationWaitTimeout, ctx.Err())
+	}
+	if termErr != nil {
+		// Job termination failed; report it alongside any direct-kill failure.
+		return fmt.Errorf("terminate process tree: job=%v kill=%v (context: %v)", termErr, killErr, ctx.Err())
+	}
+	return ctx.Err()
+}
+
+// awaitReaped reports whether done becomes ready before the timeout elapses.
+// It is used to bound the wait for a command to be reaped after termination.
+func awaitReaped(done <-chan error, timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
+// killProcess terminates the direct child, reporting a real failure. A nil
+// process or an already-finished process is not an error.
+func killProcess(cmd *exec.Cmd) error {
+	if cmd.Process == nil {
+		return nil
+	}
+	if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
 }
 
 // resumeProcess resumes every thread in a process started with
