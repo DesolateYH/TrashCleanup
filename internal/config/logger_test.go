@@ -47,6 +47,22 @@ func TestLoggerEscapesTabsAndNewlines(t *testing.T) {
 	}
 }
 
+func TestLoggerWritesBackupLine(t *testing.T) {
+	dir := t.TempDir()
+	logger, err := NewLogger(dir, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger.LogBackup("registry.residue", "b1", "created", "3 items")
+	data, err := os.ReadFile(filepath.Join(dir, "logs", "backup-"+time.Now().Format("2006-01-02")+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "registry.residue") {
+		t.Fatalf("backup log missing module: %q", string(data))
+	}
+}
+
 func TestLoggerPrunesOldFiles(t *testing.T) {
 	dir := t.TempDir()
 	logger, _ := NewLogger(dir, 2)

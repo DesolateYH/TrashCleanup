@@ -60,6 +60,25 @@ func (l *Logger) LogClean(ruleID, path string, size int64, result, reason string
 	_, _ = f.WriteString(line)
 }
 
+func (l *Logger) LogBackup(moduleID, backupID, action, detail string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\n",
+		time.Now().Format(time.RFC3339),
+		escapeLogField(moduleID),
+		escapeLogField(backupID),
+		escapeLogField(action),
+		escapeLogField(detail),
+	)
+	name := filepath.Join(l.dir, "backup-"+time.Now().Format("2006-01-02")+".log")
+	f, err := os.OpenFile(name, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.WriteString(line)
+}
+
 func (l *Logger) Prune(now time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -69,10 +88,19 @@ func (l *Logger) Prune(now time.Time) error {
 	}
 	cutoff := now.AddDate(0, 0, -l.retentionDays)
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasPrefix(entry.Name(), "clean-") || !strings.HasSuffix(entry.Name(), ".log") {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".log") {
 			continue
 		}
-		datePart := strings.TrimSuffix(strings.TrimPrefix(entry.Name(), "clean-"), ".log")
+		var prefix string
+		switch {
+		case strings.HasPrefix(entry.Name(), "clean-"):
+			prefix = "clean-"
+		case strings.HasPrefix(entry.Name(), "backup-"):
+			prefix = "backup-"
+		default:
+			continue
+		}
+		datePart := strings.TrimSuffix(strings.TrimPrefix(entry.Name(), prefix), ".log")
 		date, err := time.ParseInLocation("2006-01-02", datePart, time.Local)
 		if err != nil {
 			continue
