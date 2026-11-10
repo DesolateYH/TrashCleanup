@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,6 +18,9 @@ import (
 // manifestVersion is the on-disk schema version written into every manifest.
 const manifestVersion = 1
 
+// manifestFileName is the reserved index file inside every backup directory.
+const manifestFileName = "manifest.json"
+
 // tempDirPrefix names the transient directories used while a backup is being
 // written. Directories with this prefix are never treated as stored backups.
 const tempDirPrefix = ".tmp-"
@@ -28,16 +32,20 @@ var backupSeq atomic.Int64
 
 // FileBackupStore persists backups on disk under a root directory and verifies
 // their integrity on load. Backups are untrusted local data: the store verifies
-// checksums but never interprets file contents; callers re-validate restore
-// targets before writing anything back.
+// checksums and filesystem confinement but never interprets file contents;
+// callers re-validate restore targets before writing anything back.
 type FileBackupStore struct {
 	root string
 	mu   sync.Mutex
 }
 
-// NewFileBackupStore creates a store rooted at root, creating it if needed.
+// NewFileBackupStore creates a store rooted at root, creating it if needed. It
+// refuses a root that is itself a reparse point.
 func NewFileBackupStore(root string) (*FileBackupStore, error) {
 	if err := os.MkdirAll(root, 0o755); err != nil {
+		return nil, err
+	}
+	if err := ensureRealDir(root); err != nil {
 		return nil, err
 	}
 	return &FileBackupStore{root: root}, nil
@@ -51,20 +59,16 @@ func HashBytes(data []byte) string {
 
 // Create writes the given files into a new backup directory under the store
 // root, records each file's SHA-256 in a manifest, and atomically publishes the
-// directory. Any file name containing a path separator or ".." is rejected.
+// directory. Unsafe or ambiguous file names (path separators, "..", reserved
+// DOS device names, case aliases, trailing dots/spaces, ADS syntax, or the
+// reserved manifest name) are rejected, as are manifest items referencing files
+// that were not supplied.
 func (s *FileBackupStore) Create(moduleID, description string, files map[string][]byte, items []ManifestItem) (Backup, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for name := range files {
-		if !validPathComponent(name) {
-			return Backup{}, fmt.Errorf("maintenance: invalid backup file name %q", name)
-		}
-	}
-	for _, it := range items {
-		if it.File != "" && !validPathComponent(it.File) {
-			return Backup{}, fmt.Errorf("maintenance: invalid manifest file name %q", it.File)
-		}
+	if err := validateBackupNames(files, items); err != nil {
+		return Backup{}, err
 	}
 
 	now := time.Now()
@@ -119,6 +123,7 @@ func (s *FileBackupStore) Create(moduleID, description string, files map[string]
 }
 
 // List returns every stored backup sorted by creation time, oldest first.
+// Reparse points and non-directories under the root are ignored.
 func (s *FileBackupStore) List() ([]Backup, error) {
 	entries, err := os.ReadDir(s.root)
 	if err != nil {
@@ -129,10 +134,13 @@ func (s *FileBackupStore) List() ([]Backup, error) {
 	}
 	var out []Backup
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), tempDirPrefix) {
+		if strings.HasPrefix(entry.Name(), tempDirPrefix) {
 			continue
 		}
 		dir := filepath.Join(s.root, entry.Name())
+		if err := ensureRealDir(dir); err != nil {
+			continue
+		}
 		manifest, err := readManifest(dir)
 		if err != nil {
 			continue
@@ -144,12 +152,16 @@ func (s *FileBackupStore) List() ([]Backup, error) {
 }
 
 // Load verifies every file referenced by the manifest against its recorded
-// SHA-256 and returns the summary and manifest. Any mismatch fails the load.
+// SHA-256 and returns the summary and manifest. Any mismatch, missing file, or
+// filesystem escape fails the load.
 func (s *FileBackupStore) Load(id string) (Backup, Manifest, error) {
 	if !validPathComponent(id) {
 		return Backup{}, Manifest{}, fmt.Errorf("maintenance: invalid backup id %q", id)
 	}
 	dir := filepath.Join(s.root, id)
+	if err := ensureRealDir(dir); err != nil {
+		return Backup{}, Manifest{}, err
+	}
 	manifest, err := readManifest(dir)
 	if err != nil {
 		return Backup{}, Manifest{}, err
@@ -161,7 +173,7 @@ func (s *FileBackupStore) Load(id string) (Backup, Manifest, error) {
 		if !validPathComponent(item.File) {
 			return Backup{}, Manifest{}, fmt.Errorf("maintenance: invalid manifest file name %q", item.File)
 		}
-		data, err := os.ReadFile(filepath.Join(dir, item.File))
+		data, err := readConfinedFile(dir, item.File)
 		if err != nil {
 			return Backup{}, Manifest{}, err
 		}
@@ -173,7 +185,8 @@ func (s *FileBackupStore) Load(id string) (Backup, Manifest, error) {
 }
 
 // LoadFile returns the contents of a single file inside a backup. Only plain
-// file names that resolve inside the backup directory are permitted.
+// file names that resolve to a real, non-reparse file inside the backup
+// directory are permitted.
 func (s *FileBackupStore) LoadFile(backupID, name string) ([]byte, error) {
 	if !validPathComponent(backupID) {
 		return nil, fmt.Errorf("maintenance: invalid backup id %q", backupID)
@@ -182,11 +195,10 @@ func (s *FileBackupStore) LoadFile(backupID, name string) ([]byte, error) {
 		return nil, fmt.Errorf("maintenance: invalid backup file name %q", name)
 	}
 	dir := filepath.Join(s.root, backupID)
-	full := filepath.Join(dir, name)
-	if !pathWithin(dir, full) {
-		return nil, fmt.Errorf("maintenance: file %q escapes backup directory", name)
+	if err := ensureRealDir(dir); err != nil {
+		return nil, err
 	}
-	return os.ReadFile(full)
+	return readConfinedFile(dir, name)
 }
 
 // Prune removes backup directories whose manifest creation time is older than
@@ -204,10 +216,13 @@ func (s *FileBackupStore) Prune(now time.Time, retentionDays int) error {
 	}
 	cutoff := now.AddDate(0, 0, -retentionDays)
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), tempDirPrefix) {
+		if strings.HasPrefix(entry.Name(), tempDirPrefix) {
 			continue
 		}
 		dir := filepath.Join(s.root, entry.Name())
+		if err := ensureRealDir(dir); err != nil {
+			continue
+		}
 		manifest, err := readManifest(dir)
 		if err != nil {
 			continue
@@ -231,6 +246,80 @@ func (s *FileBackupStore) uniqueID(now time.Time) string {
 			return id
 		}
 	}
+}
+
+// validateBackupNames rejects any payload or manifest file name that is unsafe
+// on Windows or ambiguous with another entry, and rejects manifest items that
+// reference a file that was not supplied.
+func validateBackupNames(files map[string][]byte, items []ManifestItem) error {
+	seen := make(map[string]string, len(files))
+	for name := range files {
+		if err := validateBackupFileName(name); err != nil {
+			return err
+		}
+		key := strings.ToLower(name)
+		if prev, ok := seen[key]; ok {
+			return fmt.Errorf("maintenance: backup file names %q and %q differ only by case", prev, name)
+		}
+		seen[key] = name
+	}
+	for _, item := range items {
+		if item.File == "" {
+			continue
+		}
+		if err := validateBackupFileName(item.File); err != nil {
+			return err
+		}
+		if _, ok := files[item.File]; !ok {
+			return fmt.Errorf("maintenance: manifest item references missing file %q", item.File)
+		}
+	}
+	return nil
+}
+
+// validateBackupFileName rejects names that cannot be stored unambiguously on a
+// Windows filesystem: path separators, "..", drive/absolute forms, the reserved
+// manifest name, reserved DOS device names, trailing dots or spaces, and
+// alternate-data-stream colon syntax.
+func validateBackupFileName(name string) error {
+	if name == "" {
+		return fmt.Errorf("maintenance: empty backup file name")
+	}
+	if name == "." || name == ".." || strings.Contains(name, "..") {
+		return fmt.Errorf("maintenance: invalid backup file name %q", name)
+	}
+	if strings.ContainsAny(name, `/\:`) {
+		return fmt.Errorf("maintenance: invalid backup file name %q", name)
+	}
+	if filepath.VolumeName(name) != "" || filepath.IsAbs(name) {
+		return fmt.Errorf("maintenance: invalid backup file name %q", name)
+	}
+	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return fmt.Errorf("maintenance: backup file name %q ends with a dot or space", name)
+	}
+	if reservedDeviceName(name) {
+		return fmt.Errorf("maintenance: reserved device name %q", name)
+	}
+	if strings.EqualFold(name, manifestFileName) {
+		return fmt.Errorf("maintenance: reserved file name %q", name)
+	}
+	return nil
+}
+
+// reservedDeviceName reports whether name, ignoring any extension, is a DOS
+// device name that cannot be used as a normal file name on Windows.
+func reservedDeviceName(name string) bool {
+	base := name
+	if i := strings.IndexByte(base, '.'); i >= 0 {
+		base = base[:i]
+	}
+	switch strings.ToUpper(base) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
 }
 
 // buildManifestItems copies the supplied items, overwriting each referenced
@@ -275,20 +364,32 @@ func writeManifest(dir string, manifest Manifest) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o644)
+	return os.WriteFile(filepath.Join(dir, manifestFileName), data, 0o644)
 }
 
-// readManifest parses dir/manifest.json.
+// readManifest parses dir/manifest.json without following reparse points.
 func readManifest(dir string) (Manifest, error) {
-	var manifest Manifest
-	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	f, err := openFileNoFollow(dir, manifestFileName)
 	if err != nil {
 		return Manifest{}, err
 	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
+	defer f.Close()
+	var manifest Manifest
+	if err := json.NewDecoder(f).Decode(&manifest); err != nil {
 		return Manifest{}, err
 	}
 	return manifest, nil
+}
+
+// readConfinedFile reads dir/name, refusing reparse points and any path that
+// resolves outside dir. It is implemented per-platform.
+func readConfinedFile(dir, name string) ([]byte, error) {
+	f, err := openFileNoFollow(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 // validPathComponent reports whether name is a safe single path component: no
@@ -307,13 +408,4 @@ func validPathComponent(name string) bool {
 		return false
 	}
 	return true
-}
-
-// pathWithin reports whether full is dir or a descendant of dir.
-func pathWithin(dir, full string) bool {
-	rel, err := filepath.Rel(dir, full)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
