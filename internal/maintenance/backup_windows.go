@@ -42,10 +42,10 @@ func pinRoot(root string) (string, error) {
 // openFileNoFollow opens dir/name for reading without following reparse points.
 // The confinement check is performed entirely on the opened handle: it verifies
 // the target is a regular file, that it is not itself a reparse point, and that
-// its resolved final path stays within the pinned root final path. The returned
-// *os.File reads from that same handle, so a path replacement cannot separate
-// the check from the read.
-func openFileNoFollow(dir, name, rootFinal string) (*os.File, error) {
+// its resolved final path stays within both the pinned root final path and the
+// expected backup directory final path. The returned *os.File reads from that
+// same handle, so a path replacement cannot separate the check from the read.
+func openFileNoFollow(dir, name, rootFinal, backupFinal string) (*os.File, error) {
 	full := filepath.Join(dir, name)
 	p, err := windows.UTF16PtrFromString(full)
 	if err != nil {
@@ -80,7 +80,7 @@ func openFileNoFollow(dir, name, rootFinal string) (*os.File, error) {
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0 {
 		return nil, fmt.Errorf("maintenance: %q is not a regular file", full)
 	}
-	if err := ensureHandleWithin(h, rootFinal); err != nil {
+	if err := ensureHandleWithin(h, rootFinal, backupFinal); err != nil {
 		return nil, err
 	}
 
@@ -88,25 +88,45 @@ func openFileNoFollow(dir, name, rootFinal string) (*os.File, error) {
 	return os.NewFile(uintptr(h), full), nil
 }
 
-// ensureRealDir verifies that path is a real directory and not a reparse point.
-func ensureRealDir(path string) error {
-	h, err := openDirHandle(path)
+// resolveDirFinal opens the backup directory without following a final reparse
+// point, verifies it is a real directory whose canonical final path equals the
+// expected <rootFinal>/<id>, and returns that canonical path for later file
+// containment checks. This pins the directory to its expected location, so a
+// directory later swapped for a junction (even one pointing at another backup in
+// the same root) cannot redirect reads.
+func resolveDirFinal(dir, rootFinal, id string) (string, error) {
+	h, err := openDirHandle(dir)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer windows.CloseHandle(h)
 
 	info, err := fileInfoByHandle(h)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("maintenance: %q is a reparse point", path)
+		return "", fmt.Errorf("maintenance: %q is a reparse point", dir)
 	}
 	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
-		return fmt.Errorf("maintenance: %q is not a directory", path)
+		return "", fmt.Errorf("maintenance: %q is not a directory", dir)
 	}
-	return nil
+	final, err := finalPathName(h)
+	if err != nil {
+		return "", err
+	}
+	final = strings.TrimPrefix(final, `\\?\`)
+	expected := filepath.Join(rootFinal, id)
+	if !pathsEqual(final, expected) {
+		return "", fmt.Errorf("maintenance: backup directory %q resolves outside expected location %q", final, expected)
+	}
+	return final, nil
+}
+
+// pathsEqual reports whether two Windows paths are equal, ignoring case and
+// normalizing separators.
+func pathsEqual(a, b string) bool {
+	return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
 }
 
 // openDirHandle opens a directory without following a final-component reparse
@@ -136,11 +156,13 @@ func fileInfoByHandle(h windows.Handle) (windows.ByHandleFileInformation, error)
 }
 
 // ensureHandleWithin verifies that the opened file's canonical final path is
-// inside the pinned root final path. Comparing against the pinned root (rather
-// than a path re-derived from the current filesystem state) means a root that is
-// replaced by a junction after construction produces a containment failure even
-// though the file itself is a regular file in the redirect target's tree.
-func ensureHandleWithin(h windows.Handle, rootFinal string) error {
+// inside both the pinned root final path and the expected backup directory final
+// path. Comparing against the pinned root (rather than a path re-derived from the
+// current filesystem state) means a root replaced by a junction after
+// construction produces a containment failure, while the backup-directory check
+// additionally prevents a swapped backup directory from redirecting reads to a
+// sibling backup under the same root.
+func ensureHandleWithin(h windows.Handle, rootFinal, backupFinal string) error {
 	fileFinal, err := finalPathName(h)
 	if err != nil {
 		return err
@@ -148,6 +170,9 @@ func ensureHandleWithin(h windows.Handle, rootFinal string) error {
 	fileFinal = strings.TrimPrefix(fileFinal, `\\?\`)
 	if !pathIsWithin(fileFinal, rootFinal) {
 		return fmt.Errorf("maintenance: file %q resolves outside backup root %q", fileFinal, rootFinal)
+	}
+	if !pathIsWithin(fileFinal, backupFinal) {
+		return fmt.Errorf("maintenance: file %q resolves outside backup directory %q", fileFinal, backupFinal)
 	}
 	return nil
 }

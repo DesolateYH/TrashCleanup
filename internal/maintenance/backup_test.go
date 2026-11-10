@@ -302,6 +302,35 @@ func TestLoadFileRejectsReplacedRoot(t *testing.T) {
 	}
 }
 
+func TestLoadFileRejectsCrossBackupSwap(t *testing.T) {
+	store, err := NewFileBackupStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := store.Create("m", "d", map[string][]byte{"a.json": []byte("from-a")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := store.Create("m", "d", map[string][]byte{"a.json": []byte("from-b")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ID == b.ID {
+		t.Fatal("expected distinct backup IDs")
+	}
+	// Replace backup A's directory with a junction to backup B's directory, then
+	// assert that loading a file "from A" fails rather than reading B's file.
+	if err := os.RemoveAll(a.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeJunction(a.Dir, b.Dir); err != nil {
+		t.Skipf("junction creation not permitted in this environment: %v", err)
+	}
+	if _, err := store.LoadFile(a.ID, "a.json"); err == nil {
+		t.Fatal("LoadFile must reject a backup directory swapped to another backup")
+	}
+}
+
 // makeJunction creates a directory junction (mount point) using mklink /J,
 // which does not require elevation unlike symbolic links.
 func makeJunction(link, target string) error {

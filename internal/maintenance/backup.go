@@ -141,10 +141,11 @@ func (s *FileBackupStore) List() ([]Backup, error) {
 			continue
 		}
 		dir := filepath.Join(s.root, entry.Name())
-		if err := ensureRealDir(dir); err != nil {
+		backupFinal, err := resolveDirFinal(dir, s.rootFinal, entry.Name())
+		if err != nil {
 			continue
 		}
-		manifest, err := s.readManifest(dir)
+		manifest, err := s.readManifest(dir, backupFinal)
 		if err != nil {
 			continue
 		}
@@ -162,10 +163,11 @@ func (s *FileBackupStore) Load(id string) (Backup, Manifest, error) {
 		return Backup{}, Manifest{}, fmt.Errorf("maintenance: invalid backup id %q", id)
 	}
 	dir := filepath.Join(s.root, id)
-	if err := ensureRealDir(dir); err != nil {
+	backupFinal, err := resolveDirFinal(dir, s.rootFinal, id)
+	if err != nil {
 		return Backup{}, Manifest{}, err
 	}
-	manifest, err := s.readManifest(dir)
+	manifest, err := s.readManifest(dir, backupFinal)
 	if err != nil {
 		return Backup{}, Manifest{}, err
 	}
@@ -176,7 +178,7 @@ func (s *FileBackupStore) Load(id string) (Backup, Manifest, error) {
 		if !validPathComponent(item.File) {
 			return Backup{}, Manifest{}, fmt.Errorf("maintenance: invalid manifest file name %q", item.File)
 		}
-		data, err := s.readConfinedFile(dir, item.File)
+		data, err := s.readConfinedFile(dir, item.File, backupFinal)
 		if err != nil {
 			return Backup{}, Manifest{}, err
 		}
@@ -198,10 +200,11 @@ func (s *FileBackupStore) LoadFile(backupID, name string) ([]byte, error) {
 		return nil, fmt.Errorf("maintenance: invalid backup file name %q", name)
 	}
 	dir := filepath.Join(s.root, backupID)
-	if err := ensureRealDir(dir); err != nil {
+	backupFinal, err := resolveDirFinal(dir, s.rootFinal, backupID)
+	if err != nil {
 		return nil, err
 	}
-	return s.readConfinedFile(dir, name)
+	return s.readConfinedFile(dir, name, backupFinal)
 }
 
 // Prune removes backup directories whose manifest creation time is older than
@@ -223,10 +226,11 @@ func (s *FileBackupStore) Prune(now time.Time, retentionDays int) error {
 			continue
 		}
 		dir := filepath.Join(s.root, entry.Name())
-		if err := ensureRealDir(dir); err != nil {
+		backupFinal, err := resolveDirFinal(dir, s.rootFinal, entry.Name())
+		if err != nil {
 			continue
 		}
-		manifest, err := s.readManifest(dir)
+		manifest, err := s.readManifest(dir, backupFinal)
 		if err != nil {
 			continue
 		}
@@ -371,8 +375,8 @@ func writeManifest(dir string, manifest Manifest) error {
 }
 
 // readManifest parses dir/manifest.json without following reparse points.
-func (s *FileBackupStore) readManifest(dir string) (Manifest, error) {
-	f, err := openFileNoFollow(dir, manifestFileName, s.rootFinal)
+func (s *FileBackupStore) readManifest(dir, backupFinal string) (Manifest, error) {
+	f, err := openFileNoFollow(dir, manifestFileName, s.rootFinal, backupFinal)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -385,9 +389,10 @@ func (s *FileBackupStore) readManifest(dir string) (Manifest, error) {
 }
 
 // readConfinedFile reads dir/name, refusing reparse points and any path that
-// resolves outside the pinned root. It is implemented per-platform.
-func (s *FileBackupStore) readConfinedFile(dir, name string) ([]byte, error) {
-	f, err := openFileNoFollow(dir, name, s.rootFinal)
+// resolves outside the pinned root or the expected backup directory. It is
+// implemented per-platform.
+func (s *FileBackupStore) readConfinedFile(dir, name, backupFinal string) ([]byte, error) {
+	f, err := openFileNoFollow(dir, name, s.rootFinal, backupFinal)
 	if err != nil {
 		return nil, err
 	}
