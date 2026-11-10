@@ -287,7 +287,7 @@ type Module interface {
 }
 
 type BackupRestorer interface {
-    Restore(ctx context.Context, env *Env, backup Backup) (Report, error)
+    Restore(ctx context.Context, env *Env, backup Backup, manifest Manifest) (Report, error)
 }
 ```
 
