@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os/exec"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/windows"
 
@@ -38,6 +39,9 @@ func (r *ExecRunner) Run(ctx context.Context, cmd Command) (CommandOutput, error
 		HideWindow:    true,
 		CreationFlags: windows.CREATE_NO_WINDOW,
 	}
+	// Bound the time RunInJob's wait can spend on I/O after the process exits,
+	// so a descendant holding an inherited pipe cannot leave the run blocked.
+	execCmd.WaitDelay = time.Second
 
 	var stdout, stderr bytes.Buffer
 	execCmd.Stdout = &stdout
