@@ -42,6 +42,12 @@ func TestStableIDIsStableAndDistinct(t *testing.T) {
 	}
 }
 
+func TestStableIDDoesNotCollideOnSeparator(t *testing.T) {
+	if StableID("a", "b|c") == StableID("a|b", "c") {
+		t.Fatal("separator inside a part must not produce an ambiguous ID")
+	}
+}
+
 func TestRegistryRejectsInvalidMeta(t *testing.T) {
 	cases := []struct {
 		name string

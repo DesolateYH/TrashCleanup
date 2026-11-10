@@ -3,8 +3,8 @@ package maintenance
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
-	"strings"
 	"time"
 )
 
@@ -281,9 +281,17 @@ type VolumeCacheStore interface {
 	Delete(key string) error
 }
 
-// StableID derives a deterministic, collision-resistant ID from its parts by
-// hashing them together with the SHA-256 first 16 bytes, hex-encoded.
+// StableID derives a deterministic, collision-resistant ID from its parts.
+// Each part is length-prefixed before hashing so that distinct partitions of
+// the same bytes (e.g. "a","b|c" vs "a|b","c") cannot collide, then hashed
+// with SHA-256 keeping the first 16 bytes, hex-encoded.
 func StableID(parts ...string) string {
-	sum := sha256.Sum256([]byte(strings.Join(parts, "|")))
-	return hex.EncodeToString(sum[:16])
+	h := sha256.New()
+	var lenBuf [8]byte
+	for _, p := range parts {
+		binary.BigEndian.PutUint64(lenBuf[:], uint64(len(p)))
+		h.Write(lenBuf[:])
+		h.Write([]byte(p))
+	}
+	return hex.EncodeToString(h.Sum(nil)[:16])
 }
