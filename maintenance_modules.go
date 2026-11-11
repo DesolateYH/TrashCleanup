@@ -4,6 +4,7 @@ import (
 	"trashcleanup/internal/maintenance"
 	"trashcleanup/internal/maintenance/modules/deliveryoptimization"
 	"trashcleanup/internal/maintenance/modules/fontcache"
+	"trashcleanup/internal/maintenance/modules/hibernation"
 	"trashcleanup/internal/maintenance/modules/storecache"
 	"trashcleanup/internal/maintenance/modules/upgradeleftovers"
 	"trashcleanup/internal/maintenance/modules/windowsold"
@@ -19,5 +20,6 @@ func registerMaintenanceModules(env *maintenance.Env) []maintenance.Module {
 		fontcache.New(),
 		windowsold.New(),
 		upgradeleftovers.New(),
+		hibernation.New(),
 	}
 }
