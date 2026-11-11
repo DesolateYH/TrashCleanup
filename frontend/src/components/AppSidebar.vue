@@ -2,8 +2,8 @@
 import { ref } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import {
-  AppWindow, Copy, Database, FileSearch, Globe2, LayoutDashboard, Rocket,
-  Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wrench,
+  AppWindow, Copy, Database, FileSearch, FolderCog, Globe2, LayoutDashboard,
+  Rocket, Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wrench,
 } from "lucide-vue-next";
 import { useAppStore } from "../stores/app";
 
@@ -22,10 +22,16 @@ const groups = [
     ],
   },
   {
-    title: "工具",
+    title: "文件",
     items: [
+      { label: "文件整理", to: "/file-organizer", icon: FolderCog },
       { label: "大文件", to: "/large-files", icon: FileSearch },
       { label: "重复文件", to: "/duplicates", icon: Copy },
+    ],
+  },
+  {
+    title: "工具",
+    items: [
       { label: "系统维护", to: "/maintenance", icon: Wrench },
       { label: "启动项", to: "/startup", icon: Rocket },
       { label: "注册表", to: "/registry", icon: Database },

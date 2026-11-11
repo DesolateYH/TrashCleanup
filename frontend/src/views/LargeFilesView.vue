@@ -29,6 +29,8 @@ const result = ref<largefiles.Result | null>(null);
 const scanFoundFiles = ref(false);
 const selected = ref<Set<string>>(new Set());
 const showConfirm = ref(false);
+const permanent = ref(false);
+const reportPermanent = ref(false);
 const errorMessage = ref("");
 const warningMessage = ref("");
 const report = ref<cleaner.CleanReport | null>(null);
@@ -85,6 +87,8 @@ const allSelected = computed(() => {
   const files = filteredFiles.value;
   return files.length > 0 && files.every((file) => selected.value.has(file.path));
 });
+const confirmText = computed(() => (permanent.value ? "永久删除" : "移到回收站"));
+const reportTitle = computed(() => (reportPermanent.value ? "已永久删除" : "已移到回收站"));
 
 watch(filteredFiles, (files) => {
   const visible = new Set(files.map((file) => file.path));
@@ -114,6 +118,7 @@ async function scan() {
   scanFoundFiles.value = false;
   selected.value = new Set();
   report.value = null;
+  reportPermanent.value = false;
   try {
     const scanResult = await ScanLargeFiles({
       roots: [root.value],
@@ -138,7 +143,17 @@ async function cancel() {
 }
 
 function requestDelete() {
-  if (selectedFiles.value.length) showConfirm.value = true;
+  if (!selectedFiles.value.length) return;
+  // Recycling is the default; permanent deletion must be opted into for every
+  // operation instead of being remembered from a previous dialog.
+  permanent.value = false;
+  showConfirm.value = true;
+}
+
+function closeConfirm() {
+  if (deleting.value) return;
+  showConfirm.value = false;
+  permanent.value = false;
 }
 
 async function confirmDelete() {
@@ -150,12 +165,14 @@ async function confirmDelete() {
     return;
   }
   const paths = submitted.map((file) => file.path);
+  const permanentDelete = permanent.value;
   errorMessage.value = "";
   warningMessage.value = "";
   deleting.value = true;
   try {
-    const cleanReport = await DeleteFiles({ paths, permanent: true });
+    const cleanReport = await DeleteFiles({ paths, permanent: permanentDelete });
     report.value = cleanReport;
+    reportPermanent.value = permanentDelete;
     const skippedPaths = new Set((cleanReport.skipped ?? []).map((item) => item.path));
     const skippedDetails = cleanReport.skipped?.length ?? 0;
     const skippedTotal = cleanReport.skippedCount ?? 0;
@@ -180,6 +197,7 @@ async function confirmDelete() {
       selected.value = new Set();
     }
     showConfirm.value = false;
+    permanent.value = false;
   } catch (error) {
     errorMessage.value = String(error);
   } finally {
@@ -293,21 +311,26 @@ async function locate(path: string) {
         <span class="muted"> · {{ formatBytes(selectedBytes) }}</span>
       </div>
       <button class="btn danger" :disabled="deleting" @click="requestDelete">
-        {{ deleting ? "正在删除..." : "删除选中文件" }}
+        {{ deleting ? "正在处理..." : "移到回收站" }}
       </button>
     </div>
 
-    <CleanReportCard v-if="report" :report="report" />
+    <CleanReportCard v-if="report" :report="report" :title="reportTitle" />
 
     <ConfirmDialog
       :open="showConfirm"
-      title="确认删除文件"
-      confirm-text="永久删除"
+      title="确认处理文件"
+      :confirm-text="confirmText"
       :busy="deleting"
-      @cancel="showConfirm = false"
+      @cancel="closeConfirm"
       @confirm="confirmDelete"
     >
-      <p>将永久删除 {{ selectedFiles.length }} 个文件（{{ formatBytes(selectedBytes) }}），操作不可撤销。</p>
+      <p v-if="permanent" class="banner danger">
+        已勾选永久删除：将永久删除 {{ selectedFiles.length }} 个文件（{{ formatBytes(selectedBytes) }}），操作不可撤销。
+      </p>
+      <p v-else>
+        将把 {{ selectedFiles.length }} 个文件（{{ formatBytes(selectedBytes) }}）移到回收站，可在回收站中还原。
+      </p>
       <ul class="confirm-list">
         <li v-for="file in selectedFiles.slice(0, 8)" :key="file.path">
           <span class="entry-path" :title="file.path">{{ file.path }}</span>
@@ -315,6 +338,17 @@ async function locate(path: string) {
         </li>
       </ul>
       <p v-if="selectedFiles.length > 8" class="muted">另有 {{ selectedFiles.length - 8 }} 个文件未列出。</p>
+      <label class="select-all permanent-option">
+        <input v-model="permanent" type="checkbox" />
+        永久删除（不进入回收站）
+      </label>
     </ConfirmDialog>
   </section>
 </template>
+
+<style scoped>
+.permanent-option {
+  margin-top: 12px;
+  color: var(--text);
+}
+</style>

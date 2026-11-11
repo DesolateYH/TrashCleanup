@@ -71,16 +71,27 @@ export const useMaintenanceStore = defineStore("maintenance", {
         this.error = String(error);
       }
     },
-    async scan(modules: string[] = [], roots: string[] = [], options: Record<string, string> = {}) {
+    async scan(
+      modules: string[] = [],
+      roots: string[] = [],
+      options: Record<string, string> = {},
+      merge = false,
+    ) {
       if (this.scanning) return null;
       this.scanning = true;
       this.progress = null;
-      this.results = {};
-      this.lastScan = null;
+      if (!merge) {
+        this.results = {};
+        this.lastScan = null;
+      }
       this.error = "";
       try {
         const result = await ScanMaintenance({ modules, roots, options });
-        const results: Record<string, maintenance.ModuleResult> = {};
+        // The file organizer scans one card at a time; keep the other cards'
+        // results so switching between them does not discard prior scans.
+        const results: Record<string, maintenance.ModuleResult> = merge
+          ? { ...this.results }
+          : {};
         for (const moduleResult of result.modules ?? []) {
           results[moduleResult.moduleId] = moduleResult;
         }
