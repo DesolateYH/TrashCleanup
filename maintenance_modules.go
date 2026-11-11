@@ -2,6 +2,7 @@ package main
 
 import (
 	"trashcleanup/internal/maintenance"
+	"trashcleanup/internal/maintenance/modules/componentstore"
 	"trashcleanup/internal/maintenance/modules/deliveryoptimization"
 	"trashcleanup/internal/maintenance/modules/fontcache"
 	"trashcleanup/internal/maintenance/modules/hibernation"
@@ -23,5 +24,6 @@ func registerMaintenanceModules(env *maintenance.Env) []maintenance.Module {
 		upgradeleftovers.New(),
 		hibernation.New(),
 		restorepoints.New(),
+		componentstore.New(),
 	}
 }
