@@ -32,6 +32,7 @@ interface MaintenanceState {
   lastScan: maintenance.ScanResult | null;
   lastReport: maintenance.Report | null;
   backups: maintenance.Backup[];
+  startupIncludeMicrosoftTasks: boolean;
   error: string;
 }
 
@@ -46,6 +47,7 @@ export const useMaintenanceStore = defineStore("maintenance", {
     lastScan: null,
     lastReport: null,
     backups: [],
+    startupIncludeMicrosoftTasks: false,
     error: "",
   }),
   actions: {
@@ -92,6 +94,13 @@ export const useMaintenanceStore = defineStore("maintenance", {
         this.scanning = false;
         this.progress = null;
       }
+    },
+    async scanStartup(includeMicrosoftTasks: boolean) {
+      // Keep the checkbox in sync with the result across page navigations.
+      this.startupIncludeMicrosoftTasks = includeMicrosoftTasks;
+      return this.scan(["startup.items"], [], {
+        includeMicrosoftTasks: includeMicrosoftTasks ? "true" : "false",
+      });
     },
     async cancel() {
       try {

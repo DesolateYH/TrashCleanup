@@ -2,7 +2,7 @@
 import { ref } from "vue";
 import { RouterLink, useRoute } from "vue-router";
 import {
-  AppWindow, Copy, FileSearch, Globe2, LayoutDashboard,
+  AppWindow, Copy, FileSearch, Globe2, LayoutDashboard, Rocket,
   Settings, ShieldAlert, ShieldCheck, Sparkles, Trash2, Wrench,
 } from "lucide-vue-next";
 import { useAppStore } from "../stores/app";
@@ -27,6 +27,7 @@ const groups = [
       { label: "大文件", to: "/large-files", icon: FileSearch },
       { label: "重复文件", to: "/duplicates", icon: Copy },
       { label: "系统维护", to: "/maintenance", icon: Wrench },
+      { label: "启动项", to: "/startup", icon: Rocket },
     ],
   },
 ];
