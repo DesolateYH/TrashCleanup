@@ -32,9 +32,16 @@ type Env struct {
 	Paths        Paths
 	Now          func() time.Time
 	IsAdmin      bool
+	// Exclusions are the user's global exclusion patterns, applied by modules
+	// that walk user-selected directories.
+	Exclusions []string
 	// Recycle moves files to the Recycle Bin and returns how many succeeded;
 	// any error is reported by the caller. It must never permanently delete.
 	Recycle func([]string) (int, error)
+	// Optional platform hooks wired by the task that implements each module.
+	ResolveShortcut    func(string) (string, error)
+	MsiProductState    func(string) (bool, error)
+	RemoveRestorePoint func(uint32) error
 }
 
 // NewEnv builds an Env with the core dependencies wired. The not-yet-implemented

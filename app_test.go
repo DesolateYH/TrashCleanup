@@ -11,6 +11,7 @@ import (
 
 	"trashcleanup/internal/cleaner"
 	"trashcleanup/internal/config"
+	"trashcleanup/internal/maintenance"
 	"trashcleanup/internal/safety"
 	"trashcleanup/internal/winutil"
 )
@@ -313,5 +314,213 @@ func TestValidateCustomRulesLockedRejectsProtectedPath(t *testing.T) {
 	}}
 	if err := app.validateCustomRulesLocked(cfg); err == nil {
 		t.Fatalf("custom rule rooted at protected path %q must be rejected", protected)
+	}
+}
+
+type appMaintenanceModule struct {
+	meta      maintenance.Meta
+	scanFn    func(context.Context, func(maintenance.Progress)) (maintenance.ModuleResult, error)
+	executeFn func(context.Context, maintenance.ExecuteRequest) (maintenance.Report, error)
+	previewFn func(context.Context, maintenance.ExecuteRequest) (string, error)
+}
+
+func (m *appMaintenanceModule) Meta() maintenance.Meta { return m.meta }
+
+func (m *appMaintenanceModule) Scan(ctx context.Context, _ *maintenance.Env, _ maintenance.ScanOptions, progress func(maintenance.Progress)) (maintenance.ModuleResult, error) {
+	if m.scanFn == nil {
+		return maintenance.ModuleResult{Available: true}, nil
+	}
+	return m.scanFn(ctx, progress)
+}
+
+func (m *appMaintenanceModule) Execute(ctx context.Context, _ *maintenance.Env, req maintenance.ExecuteRequest, _ func(maintenance.Progress)) (maintenance.Report, error) {
+	if m.executeFn == nil {
+		return maintenance.Report{}, nil
+	}
+	return m.executeFn(ctx, req)
+}
+
+func (m *appMaintenanceModule) Preview(ctx context.Context, _ *maintenance.Env, req maintenance.ExecuteRequest) (string, error) {
+	if m.previewFn == nil {
+		return "", nil
+	}
+	return m.previewFn(ctx, req)
+}
+
+func newMaintenanceTestApp(t *testing.T) *App {
+	t.Helper()
+	app := NewApp()
+	app.ctx = context.Background()
+	app.policy = safety.NewPolicy()
+	app.cfg = config.Default()
+	return app
+}
+
+func installTestMaintenanceService(t *testing.T, app *App, modules ...maintenance.Module) *maintenance.Service {
+	t.Helper()
+	env := maintenance.NewEnv(nil, nil, maintenance.NewExecRunner(), nil, maintenance.DefaultPaths(), false)
+	svc, err := maintenance.NewService(env, modules...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.maintenance = svc
+	app.maintenanceEnv = env
+	return svc
+}
+
+func TestAppInitMaintenanceWiresServiceAndBackups(t *testing.T) {
+	app := newMaintenanceTestApp(t)
+	dir := t.TempDir()
+	app.initMaintenance(dir, true)
+
+	if app.maintenance == nil || app.maintenanceEnv == nil {
+		t.Fatal("maintenance service must be initialized")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "backups")); err != nil {
+		t.Fatalf("backup directory must be created: %v", err)
+	}
+	if app.maintenanceEnv.Backups == nil {
+		t.Fatal("backup store must be wired into Env")
+	}
+	modules, err := app.GetMaintenanceModules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(modules) != 0 {
+		t.Fatalf("this task registers no modules, got %+v", modules)
+	}
+	backups, err := app.ListBackups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("fresh backup store must be empty, got %+v", backups)
+	}
+}
+
+func TestAppMaintenanceScanPreviewExecute(t *testing.T) {
+	app := newMaintenanceTestApp(t)
+	mod := &appMaintenanceModule{
+		meta: maintenance.Meta{
+			ID: "system.a", Group: maintenance.GroupSystem, Name: "A", Risk: maintenance.RiskLow,
+			Actions: []maintenance.ActionSpec{{Name: "clean", Label: "清理"}},
+		},
+		scanFn: func(_ context.Context, progress func(maintenance.Progress)) (maintenance.ModuleResult, error) {
+			if progress != nil {
+				progress(maintenance.Progress{ScannedItems: 1, ScannedBytes: 10})
+			}
+			return maintenance.ModuleResult{
+				Available: true, Bytes: 10, ItemCount: 1,
+				Items: []maintenance.Item{{ID: "i", Bytes: 10}},
+			}, nil
+		},
+		previewFn: func(context.Context, maintenance.ExecuteRequest) (string, error) {
+			return "将清理 1 个条目", nil
+		},
+		executeFn: func(context.Context, maintenance.ExecuteRequest) (maintenance.Report, error) {
+			return maintenance.Report{Affected: 1, FreedBytes: 10}, nil
+		},
+	}
+	installTestMaintenanceService(t, app, mod)
+	var events []string
+	app.emitEvent = func(_ context.Context, name string, _ ...interface{}) {
+		events = append(events, name)
+	}
+
+	scan, err := app.ScanMaintenance(maintenance.MaintenanceScanRequest{Modules: []string{"system.a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scan.TaskID == "" || len(scan.Modules) != 1 || scan.Modules[0].ItemCount != 1 {
+		t.Fatalf("unexpected scan result: %+v", scan)
+	}
+
+	req := maintenance.ExecuteRequest{ModuleID: "system.a", ItemIDs: []string{"i"}, Action: "clean"}
+	preview, err := app.PreviewMaintenance(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview != "将清理 1 个条目" {
+		t.Fatalf("unexpected preview: %q", preview)
+	}
+
+	report, err := app.ExecuteMaintenance(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.TaskID == "" || report.Affected != 1 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	joined := strings.Join(events, "|")
+	if !strings.Contains(joined, "maintenance:progress") || !strings.Contains(joined, "maintenance:done") {
+		t.Fatalf("maintenance events missing: %v", events)
+	}
+}
+
+func TestAppCancelMaintenanceStopsScan(t *testing.T) {
+	app := newMaintenanceTestApp(t)
+	started := make(chan struct{})
+	mod := &appMaintenanceModule{
+		meta: maintenance.Meta{
+			ID: "system.a", Group: maintenance.GroupSystem, Name: "A", Risk: maintenance.RiskLow,
+			Actions: []maintenance.ActionSpec{{Name: "clean", Label: "清理"}},
+		},
+		scanFn: func(ctx context.Context, _ func(maintenance.Progress)) (maintenance.ModuleResult, error) {
+			close(started)
+			<-ctx.Done()
+			return maintenance.ModuleResult{}, ctx.Err()
+		},
+	}
+	installTestMaintenanceService(t, app, mod)
+	app.emitEvent = func(context.Context, string, ...interface{}) {}
+
+	type scanOutcome struct {
+		result maintenance.ScanResult
+		err    error
+	}
+	outcome := make(chan scanOutcome, 1)
+	go func() {
+		result, err := app.ScanMaintenance(maintenance.MaintenanceScanRequest{Modules: []string{"system.a"}})
+		outcome <- scanOutcome{result: result, err: err}
+	}()
+	<-started
+	if err := app.CancelMaintenance(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-outcome:
+		if got.err != nil {
+			t.Fatalf("scan cancellation must not error: %v", got.err)
+		}
+		if !got.result.Canceled {
+			t.Fatalf("scan must be marked canceled: %+v", got.result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("CancelMaintenance did not stop the scan")
+	}
+}
+
+func TestAppMaintenanceRequiresInitializedService(t *testing.T) {
+	app := NewApp()
+	if _, err := app.GetMaintenanceModules(); err == nil {
+		t.Fatal("uninitialized service must fail")
+	}
+	if _, err := app.ScanMaintenance(maintenance.MaintenanceScanRequest{}); err == nil {
+		t.Fatal("uninitialized service must fail")
+	}
+	if _, err := app.PreviewMaintenance(maintenance.ExecuteRequest{}); err == nil {
+		t.Fatal("uninitialized service must fail")
+	}
+	if _, err := app.ExecuteMaintenance(maintenance.ExecuteRequest{}); err == nil {
+		t.Fatal("uninitialized service must fail")
+	}
+	if _, err := app.ListBackups(); err == nil {
+		t.Fatal("uninitialized service must fail")
+	}
+	if _, err := app.RestoreBackup("missing"); err == nil {
+		t.Fatal("uninitialized service must fail")
+	}
+	if err := app.CancelMaintenance(); err != nil {
+		t.Fatalf("cancel without an active task must succeed: %v", err)
 	}
 }

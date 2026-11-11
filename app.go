@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"trashcleanup/internal/config"
 	"trashcleanup/internal/duplicates"
 	"trashcleanup/internal/largefiles"
+	"trashcleanup/internal/maintenance"
 	"trashcleanup/internal/safety"
 	"trashcleanup/internal/winutil"
 )
@@ -59,12 +61,21 @@ type App struct {
 	scanSeq          atomic.Int64
 	fileSession      map[string]time.Time
 	recycleFn        func([]string) (winutil.RecycleResult, error)
+
+	maintenance       *maintenance.Service
+	maintenanceEnv    *maintenance.Env
+	cancelMaintenance context.CancelFunc
+	maintenanceTaskID string
+	maintenanceSeq    atomic.Int64
+	// emitEvent is a test seam; production uses the Wails runtime.
+	emitEvent func(context.Context, string, ...interface{})
 }
 
 func NewApp() *App {
 	return &App{
 		fileSession: map[string]time.Time{},
 		recycleFn:   winutil.RecyclePaths,
+		emitEvent:   runtime.EventsEmit,
 	}
 }
 
@@ -90,6 +101,31 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.scanner = cleaner.NewScanner(a.policy)
 	a.cleaner = cleaner.NewCleaner(a.policy, a.logger)
+	a.initMaintenance(dir, dirErr == nil)
+}
+
+// initMaintenance builds the backup store, Env and Service. A failure to create
+// the backup store is reported as a config warning; maintenance modules that do
+// not need backups can still run.
+func (a *App) initMaintenance(dir string, haveDir bool) {
+	var backups maintenance.BackupStore
+	if haveDir {
+		store, err := maintenance.NewFileBackupStore(filepath.Join(dir, "backups"))
+		if err != nil {
+			a.configWarning = joinWarning(a.configWarning, err.Error())
+		} else {
+			backups = store
+		}
+	}
+	env := maintenance.NewEnv(a.policy, a.logger, maintenance.NewExecRunner(), backups, maintenance.DefaultPaths(), winutil.IsAdmin())
+	env.Exclusions = append([]string{}, a.cfg.Exclusions...)
+	svc, err := maintenance.NewService(env, registerMaintenanceModules(env)...)
+	if err != nil {
+		a.configWarning = joinWarning(a.configWarning, err.Error())
+		return
+	}
+	a.maintenanceEnv = env
+	a.maintenance = svc
 }
 
 func (a *App) shutdown(ctx context.Context) {
@@ -105,6 +141,10 @@ func (a *App) shutdown(ctx context.Context) {
 	if a.cancelDuplicates != nil {
 		a.cancelDuplicates()
 		a.cancelDuplicates = nil
+	}
+	if a.cancelMaintenance != nil {
+		a.cancelMaintenance()
+		a.cancelMaintenance = nil
 	}
 	logger := a.logger
 	a.mu.Unlock()
@@ -611,4 +651,148 @@ func (a *App) OpenLogFolder() error {
 		return err
 	}
 	return exec.Command("explorer.exe", logDir).Start()
+}
+
+// context returns the Wails startup context, or a background context when the
+// app has not started (unit tests and defensive calls).
+func (a *App) context() context.Context {
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
+
+func (a *App) emit(eventName string, data ...interface{}) {
+	if a.emitEvent == nil {
+		return
+	}
+	a.emitEvent(a.context(), eventName, data...)
+}
+
+func (a *App) maintenanceService() (*maintenance.Service, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.maintenance == nil {
+		return nil, errors.New("维护服务未初始化")
+	}
+	return a.maintenance, nil
+}
+
+// beginMaintenanceTask supersedes any running maintenance operation, installs a
+// cancellable context, and returns the task ID plus a cleanup function.
+func (a *App) beginMaintenanceTask(prefix string) (context.Context, string, func()) {
+	taskID := fmt.Sprintf("%s-%d", prefix, a.maintenanceSeq.Add(1))
+	base := a.context()
+	a.mu.Lock()
+	if a.cancelMaintenance != nil {
+		a.cancelMaintenance()
+	}
+	ctx, cancel := context.WithCancel(base)
+	a.cancelMaintenance = cancel
+	a.maintenanceTaskID = taskID
+	a.mu.Unlock()
+
+	cleanup := func() {
+		cancel()
+		a.mu.Lock()
+		if a.maintenanceTaskID == taskID {
+			a.cancelMaintenance = nil
+			a.maintenanceTaskID = ""
+		}
+		a.mu.Unlock()
+	}
+	return ctx, taskID, cleanup
+}
+
+// maintenanceProgress throttles progress events to at most ~10/s and stamps the
+// task ID.
+func (a *App) maintenanceProgress(taskID string) func(maintenance.Progress) {
+	var mu sync.Mutex
+	var last time.Time
+	return func(p maintenance.Progress) {
+		mu.Lock()
+		defer mu.Unlock()
+		now := time.Now()
+		if !last.IsZero() && now.Sub(last) < 100*time.Millisecond {
+			return
+		}
+		last = now
+		p.TaskID = taskID
+		a.emit("maintenance:progress", p)
+	}
+}
+
+func (a *App) GetMaintenanceModules() ([]maintenance.Meta, error) {
+	svc, err := a.maintenanceService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Modules(), nil
+}
+
+func (a *App) ScanMaintenance(req maintenance.MaintenanceScanRequest) (maintenance.ScanResult, error) {
+	svc, err := a.maintenanceService()
+	if err != nil {
+		return maintenance.ScanResult{}, err
+	}
+	ctx, taskID, cleanup := a.beginMaintenanceTask("maint-scan")
+	defer cleanup()
+
+	result, err := svc.Scan(ctx, req, a.maintenanceProgress(taskID))
+	result.TaskID = taskID
+	a.emit("maintenance:done", map[string]string{"taskId": taskID})
+	return result, err
+}
+
+func (a *App) CancelMaintenance() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cancelMaintenance != nil {
+		a.cancelMaintenance()
+	}
+	return nil
+}
+
+func (a *App) PreviewMaintenance(req maintenance.ExecuteRequest) (string, error) {
+	svc, err := a.maintenanceService()
+	if err != nil {
+		return "", err
+	}
+	return svc.Preview(a.context(), req)
+}
+
+func (a *App) ExecuteMaintenance(req maintenance.ExecuteRequest) (maintenance.Report, error) {
+	svc, err := a.maintenanceService()
+	if err != nil {
+		return maintenance.Report{}, err
+	}
+	ctx, taskID, cleanup := a.beginMaintenanceTask("maint-exec")
+	defer cleanup()
+
+	report, err := svc.Execute(ctx, req, a.maintenanceProgress(taskID))
+	report.TaskID = taskID
+	a.emit("maintenance:done", map[string]string{"taskId": taskID})
+	return report, err
+}
+
+func (a *App) ListBackups() ([]maintenance.Backup, error) {
+	svc, err := a.maintenanceService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.Backups()
+}
+
+func (a *App) RestoreBackup(id string) (maintenance.Report, error) {
+	svc, err := a.maintenanceService()
+	if err != nil {
+		return maintenance.Report{}, err
+	}
+	ctx, taskID, cleanup := a.beginMaintenanceTask("maint-restore")
+	defer cleanup()
+
+	report, err := svc.RestoreBackup(ctx, id)
+	report.TaskID = taskID
+	a.emit("maintenance:done", map[string]string{"taskId": taskID})
+	return report, err
 }
