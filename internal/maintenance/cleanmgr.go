@@ -55,6 +55,9 @@ func RunVolumeCleanup(ctx context.Context, runner CommandRunner, store VolumeCac
 	if store == nil {
 		return errors.New("cleanmgr: 缺少 VolumeCaches 存储")
 	}
+	if len(handlers) == 0 {
+		return errors.New("cleanmgr: 未指定要清理的处理器")
+	}
 	if bound, ok := store.(sagesetStore); ok {
 		store = bound.withSageset(sagesetID)
 	}
