@@ -50,14 +50,15 @@ type Env struct {
 // defaults to winutil.RecyclePaths, returning only the success count.
 func NewEnv(policy *safety.Policy, logger *config.Logger, runner CommandRunner, backups BackupStore, paths Paths, isAdmin bool) *Env {
 	return &Env{
-		Policy:       policy,
-		Logger:       logger,
-		Runner:       runner,
-		Backups:      backups,
-		VolumeCaches: NewWindowsVolumeCacheStore(),
-		Paths:        paths,
-		Now:          time.Now,
-		IsAdmin:      isAdmin,
+		Policy:             policy,
+		Logger:             logger,
+		Runner:             runner,
+		Backups:            backups,
+		VolumeCaches:       NewWindowsVolumeCacheStore(),
+		Paths:              paths,
+		Now:                time.Now,
+		IsAdmin:            isAdmin,
+		RemoveRestorePoint: winutil.RemoveRestorePoint,
 		Recycle: func(paths []string) (int, error) {
 			result, err := winutil.RecyclePaths(paths)
 			if err != nil {

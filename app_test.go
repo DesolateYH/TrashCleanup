@@ -393,6 +393,7 @@ func TestAppInitMaintenanceWiresServiceAndBackups(t *testing.T) {
 		"system.windowsold",
 		"system.upgradeleftovers",
 		"system.hibernation",
+		"system.restorepoints",
 	}
 	if len(modules) != len(wantModules) {
 		t.Fatalf("unexpected module count: got %+v", modules)

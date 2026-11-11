@@ -85,6 +85,9 @@ func TestNewEnvWiresFieldsAndLeavesUnimplementedNil(t *testing.T) {
 	if env.VolumeCaches == nil {
 		t.Fatal("VolumeCaches must default to the Windows registry store")
 	}
+	if env.RemoveRestorePoint == nil {
+		t.Fatal("RemoveRestorePoint must default to winutil.RemoveRestorePoint")
+	}
 	if env.Now == nil {
 		t.Fatal("Now must be set")
 	}
