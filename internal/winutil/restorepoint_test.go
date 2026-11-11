@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestRemoveRestorePointSucceedsOnZero(t *testing.T) {
@@ -38,5 +40,14 @@ func TestRemoveRestorePointReportsCallFailure(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "加载失败") {
 		t.Fatalf("call failure must be propagated: %v", err)
+	}
+}
+
+func TestCallLazyProcMissingExportReturnsError(t *testing.T) {
+	// kernel32 always exists; the export does not. Find must turn this into an
+	// error rather than letting LazyProc.Call panic.
+	proc := windows.NewLazySystemDLL("kernel32.dll").NewProc("TrashCleanupMissingRestorePointExport")
+	if _, err := callLazyProc(proc, 1); err == nil {
+		t.Fatal("a missing export must be returned as an error")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"trashcleanup/internal/maintenance"
 	modules "trashcleanup/internal/maintenance/modules"
@@ -20,6 +21,13 @@ const fixtureTwoRestorePointsJSON = `[
 const fixtureOneRestorePointJSON = `{"SequenceNumber":7,"Description":"安装驱动","CreationTime":"2026-10-05T09:15:00","RestorePointType":0}`
 
 const fixtureOneRestorePointSequenceNineJSON = `[{"SequenceNumber":9,"Description":"Windows 更新","CreationTime":"2026-10-20T08:30:00","RestorePointType":1}]`
+
+const fixtureWCFCreationTimeJSON = `[{"SequenceNumber":5,"Description":"驱动程序安装","CreationTime":"/Date(1741096376000)/","RestorePointType":0}]`
+
+const fixtureRecycledSequenceJSON = `[
+	{"SequenceNumber":12,"Description":"新建还原点","CreationTime":"2026-11-11T12:00:00","RestorePointType":0},
+	{"SequenceNumber":9,"Description":"Windows 更新","CreationTime":"2026-10-20T08:30:00","RestorePointType":1}
+]`
 
 func newRestorePointsTestEnv(t *testing.T, stdout string) (*maintenance.Env, *modules.FakeRunner, *[]uint32) {
 	t.Helper()
@@ -74,6 +82,7 @@ func TestRestorePointsModuleParseAndRemove(t *testing.T) {
 		"-NoProfile",
 		"-NonInteractive",
 		"Get-CimInstance -Namespace root/default -ClassName SystemRestore",
+		"-ErrorAction Stop",
 		"ConvertTo-Json -Compress",
 	} {
 		if !strings.Contains(args, want) {
@@ -129,6 +138,104 @@ func TestRestorePointsModuleParseAndRemove(t *testing.T) {
 	}
 	if !strings.Contains(report.RestoreHint, "无法恢复") {
 		t.Fatalf("report must explain irreversibility: %+v", report)
+	}
+}
+
+func TestRestorePointsIDIncludesCreationTime(t *testing.T) {
+	first := itemID(12, "2026-11-01T10:00:00")
+	second := itemID(12, "2026-11-02T10:00:00")
+	if first == second {
+		t.Fatal("recycled sequence numbers with different creation times must produce different IDs")
+	}
+	if first != itemID(12, "2026-11-01T10:00:00") {
+		t.Fatal("item ID must be stable for the same sequence and creation time")
+	}
+}
+
+func TestRestorePointsExecuteSkipsRecycledSequence(t *testing.T) {
+	env, runner, removed := newRestorePointsTestEnv(t, fixtureTwoRestorePointsJSON)
+	mod := New()
+	result := scanRestorePointsForTest(t, mod, env)
+
+	var oldTwelve, nine maintenance.Item
+	for _, item := range result.Items {
+		switch item.Meta["sequence"] {
+		case "12":
+			oldTwelve = item
+		case "9":
+			nine = item
+		}
+	}
+	// Windows recycles sequence 12 for a different, newer restore point.
+	runner.Output = maintenance.CommandOutput{Stdout: fixtureRecycledSequenceJSON}
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "system.restorepoints",
+		ItemIDs:  []string{oldTwelve.ID, nine.ID},
+		Action:   "clean",
+	}, nil)
+	if err != nil {
+		t.Fatalf("Execute 返回错误: %v", err)
+	}
+	if !reflect.DeepEqual(*removed, []uint32{9}) {
+		t.Fatalf("a recycled sequence must not be removed through a stale ID: %v", *removed)
+	}
+	skipped := false
+	for _, item := range report.Skipped {
+		if item.ID == oldTwelve.ID && item.Reason == "unknown_item" {
+			skipped = true
+		}
+	}
+	if !skipped {
+		t.Fatalf("the stale ID must be skipped: %+v", report)
+	}
+}
+
+func TestRestorePointsFormatsWCFCreationTime(t *testing.T) {
+	env, _, _ := newRestorePointsTestEnv(t, fixtureWCFCreationTimeJSON)
+	mod := New()
+	result := scanRestorePointsForTest(t, mod, env)
+	if len(result.Items) != 1 {
+		t.Fatalf("unexpected scan result: %+v", result)
+	}
+	item := result.Items[0]
+	want := time.UnixMilli(1741096376000).Local().Format("2006-01-02 15:04:05")
+	if strings.Contains(item.Detail, "/Date(") {
+		t.Fatalf("detail must not show a raw WCF date: %q", item.Detail)
+	}
+	if !strings.Contains(item.Detail, want) {
+		t.Fatalf("detail must show %q: %q", want, item.Detail)
+	}
+	// The raw value is kept in metadata so the stable ID does not depend on
+	// the display timezone.
+	if item.Meta["creationTime"] != "/Date(1741096376000)/" {
+		t.Fatalf("raw creation time must be preserved in meta: %+v", item.Meta)
+	}
+
+	preview, err := mod.Preview(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "system.restorepoints", ItemIDs: []string{item.ID}, Action: "clean",
+	})
+	if err != nil {
+		t.Fatalf("Preview 返回错误: %v", err)
+	}
+	if strings.Contains(preview, "/Date(") || !strings.Contains(preview, want) {
+		t.Fatalf("preview must format the WCF date:\n%s", preview)
+	}
+}
+
+func TestRestorePointsScanStderrOnZeroExit(t *testing.T) {
+	runner := &modules.FakeRunner{Output: maintenance.CommandOutput{Stderr: "Access is denied."}}
+	env := modules.NewEnv(t, runner)
+	result, err := New().Scan(context.Background(), env, maintenance.ScanOptions{IsAdmin: true}, nil)
+	if err == nil {
+		t.Fatal("non-empty stderr on a zero exit must not be reported as no restore points")
+	}
+	if len(result.Errors) == 0 {
+		t.Fatalf("stderr failure must be recorded: %+v", result)
+	}
+	for _, warning := range result.Warnings {
+		if strings.Contains(warning, "未发现系统还原点") {
+			t.Fatalf("stderr failure must not become the no-points warning: %+v", result.Warnings)
+		}
 	}
 }
 

@@ -38,6 +38,15 @@ func srRemoveRestorePoint(sequence uint32) (uint32, error) {
 	if err := srclientDLL.Load(); err != nil {
 		return 0, fmt.Errorf("加载 srclient.dll 失败: %w", err)
 	}
-	code, _, _ := procSRRemoveRestorePoint.Call(uintptr(sequence))
+	return callLazyProc(procSRRemoveRestorePoint, sequence)
+}
+
+// callLazyProc resolves the export before calling it so that a missing entry
+// point becomes an error instead of the panic LazyProc.Call would raise.
+func callLazyProc(proc *windows.LazyProc, sequence uint32) (uint32, error) {
+	if err := proc.Find(); err != nil {
+		return 0, fmt.Errorf("查找 SRRemoveRestorePoint 失败: %w", err)
+	}
+	code, _, _ := proc.Call(uintptr(sequence))
 	return uint32(code), nil
 }

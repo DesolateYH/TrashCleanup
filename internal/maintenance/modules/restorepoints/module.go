@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,7 +27,9 @@ const (
 
 	// scanScript reads the restore points through CIM. ConvertTo-Json emits a
 	// single object for one restore point and an array for several.
-	scanScript = "Get-CimInstance -Namespace root/default -ClassName SystemRestore | Select-Object SequenceNumber,Description,CreationTime,RestorePointType | ConvertTo-Json -Compress"
+	// -ErrorAction Stop turns CIM access/query failures into a non-zero exit so
+	// they cannot be mistaken for "no restore points".
+	scanScript = "Get-CimInstance -Namespace root/default -ClassName SystemRestore -ErrorAction Stop | Select-Object SequenceNumber,Description,CreationTime,RestorePointType | ConvertTo-Json -Compress"
 
 	// restoreHint explains why the action cannot be undone.
 	restoreHint = "系统还原点删除后无法恢复；如需继续保护系统，请重新启用系统保护并创建新的还原点。"
@@ -142,7 +145,7 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 	}
 	known := make(map[string]restorePoint, len(points))
 	for _, point := range points {
-		known[itemID(*point.SequenceNumber)] = point
+		known[itemID(*point.SequenceNumber, point.CreationTime)] = point
 	}
 
 	selected := make([]restorePoint, 0, len(req.ItemIDs))
@@ -201,7 +204,7 @@ func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenan
 	}
 	known := make(map[string]restorePoint, len(points))
 	for _, point := range points {
-		known[itemID(*point.SequenceNumber)] = point
+		known[itemID(*point.SequenceNumber, point.CreationTime)] = point
 	}
 
 	seen := make(map[string]bool, len(req.ItemIDs))
@@ -241,6 +244,11 @@ func scanRestorePoints(ctx context.Context, env *maintenance.Env) ([]restorePoin
 	})
 	if err != nil {
 		return nil, commandFailure(out, err)
+	}
+	// PowerShell/CIM may report a non-terminating error on stderr while still
+	// exiting zero. Treat it as a failure rather than as "no restore points".
+	if stderr := strings.TrimSpace(out.Stderr); stderr != "" {
+		return nil, fmt.Errorf("查询系统还原点失败: %s", stderr)
 	}
 	return parseRestorePoints(out.Stdout)
 }
@@ -296,7 +304,7 @@ func buildItem(point restorePoint) maintenance.Item {
 		meta["restorePointType"] = strconv.FormatUint(uint64(*point.RestorePointType), 10)
 	}
 	return maintenance.Item{
-		ID:                itemID(sequence),
+		ID:                itemID(sequence, point.CreationTime),
 		Name:              description,
 		Detail:            describePoint(point),
 		Path:              pathForSequence(sequence),
@@ -317,15 +325,46 @@ func describePoint(point restorePoint) string {
 		description = "无描述"
 	}
 	detail := fmt.Sprintf("#%d %s", sequence, description)
-	if point.CreationTime != "" {
-		detail += fmt.Sprintf("（创建于 %s）", point.CreationTime)
+	if createdAt := formatCreationTime(point.CreationTime); createdAt != "" {
+		detail += fmt.Sprintf("（创建于 %s）", createdAt)
 	}
 	return detail
 }
 
-// itemID derives the stable ID of a restore point from its sequence number.
-func itemID(sequence uint32) string {
-	return maintenance.StableID(moduleID, "restorepoint", strconv.FormatUint(uint64(sequence), 10))
+// wcfDatePattern matches the WCF JSON date shape some PowerShell versions use
+// for CIM DateTime values, e.g. /Date(1741096376000)/ or with a timezone
+// suffix such as /Date(1741096376000+0800)/.
+var wcfDatePattern = regexp.MustCompile(`^/Date\((-?\d+)([+-]\d{4})?\)/$`)
+
+// formatCreationTime renders a restore point timestamp for humans. WCF JSON
+// dates are converted to local time; ISO-8601 strings and unknown values are
+// returned unchanged.
+func formatCreationTime(raw string) string {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return ""
+	}
+	match := wcfDatePattern.FindStringSubmatch(value)
+	if match == nil {
+		return value
+	}
+	millis, err := strconv.ParseInt(match[1], 10, 64)
+	if err != nil {
+		return value
+	}
+	return time.UnixMilli(millis).Local().Format("2006-01-02 15:04:05")
+}
+
+// itemID derives the stable ID of a restore point from its sequence number and
+// creation time. Sequence numbers can be recycled by Windows, so the creation
+// time keeps a stale ID from resolving to a different newer restore point.
+func itemID(sequence uint32, creationTime string) string {
+	return maintenance.StableID(
+		moduleID,
+		"restorepoint",
+		strconv.FormatUint(uint64(sequence), 10),
+		strings.TrimSpace(creationTime),
+	)
 }
 
 func pathForSequence(sequence uint32) string {
