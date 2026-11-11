@@ -154,7 +154,7 @@ async function confirmDelete() {
   warningMessage.value = "";
   deleting.value = true;
   try {
-    const cleanReport = await DeleteFiles(paths);
+    const cleanReport = await DeleteFiles({ paths, permanent: true });
     report.value = cleanReport;
     const skippedPaths = new Set((cleanReport.skipped ?? []).map((item) => item.path));
     const skippedDetails = cleanReport.skipped?.length ?? 0;

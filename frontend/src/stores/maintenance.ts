@@ -1,0 +1,147 @@
+import { defineStore } from "pinia";
+import { EventsOn } from "../../wailsjs/runtime/runtime";
+import {
+  CancelMaintenance,
+  ExecuteMaintenance,
+  GetMaintenanceModules,
+  ListBackups,
+  PreviewMaintenance,
+  RestoreBackup,
+  ScanMaintenance,
+} from "../../wailsjs/go/main/App";
+import type { maintenance } from "../../wailsjs/go/models";
+
+// maintenance.Progress is only used as a Wails event payload in Go, so the
+// generator does not emit it into wailsjs/go/models. Mirror its JSON shape.
+export interface MaintenanceProgress {
+  taskId: string;
+  moduleId: string;
+  phase: string;
+  scannedItems: number;
+  scannedBytes: number;
+  currentItem: string;
+  message: string;
+  indeterminate: boolean;
+}
+
+interface MaintenanceState {
+  modules: maintenance.Meta[];
+  results: Record<string, maintenance.ModuleResult>;
+  scanning: boolean;
+  progress: MaintenanceProgress | null;
+  lastScan: maintenance.ScanResult | null;
+  lastReport: maintenance.Report | null;
+  backups: maintenance.Backup[];
+  error: string;
+}
+
+let listening = false;
+
+export const useMaintenanceStore = defineStore("maintenance", {
+  state: (): MaintenanceState => ({
+    modules: [],
+    results: {},
+    scanning: false,
+    progress: null,
+    lastScan: null,
+    lastReport: null,
+    backups: [],
+    error: "",
+  }),
+  actions: {
+    async init() {
+      // Register the listeners once for the lifetime of the app; several
+      // maintenance pages share this store.
+      if (!listening) {
+        listening = true;
+        EventsOn("maintenance:progress", (payload: MaintenanceProgress) => {
+          this.progress = payload;
+        });
+        EventsOn("maintenance:done", () => {
+          this.progress = null;
+        });
+      }
+      this.error = "";
+      try {
+        this.modules = (await GetMaintenanceModules()) ?? [];
+      } catch (error) {
+        this.modules = [];
+        this.error = String(error);
+      }
+    },
+    async scan(modules: string[] = [], roots: string[] = [], options: Record<string, string> = {}) {
+      if (this.scanning) return null;
+      this.scanning = true;
+      this.progress = null;
+      this.results = {};
+      this.lastScan = null;
+      this.error = "";
+      try {
+        const result = await ScanMaintenance({ modules, roots, options });
+        const results: Record<string, maintenance.ModuleResult> = {};
+        for (const moduleResult of result.modules ?? []) {
+          results[moduleResult.moduleId] = moduleResult;
+        }
+        this.results = results;
+        this.lastScan = result;
+        return result;
+      } catch (error) {
+        this.error = String(error);
+        return null;
+      } finally {
+        this.scanning = false;
+        this.progress = null;
+      }
+    },
+    async cancel() {
+      try {
+        await CancelMaintenance();
+      } catch (error) {
+        this.error = String(error);
+      }
+    },
+    async preview(req: maintenance.ExecuteRequest) {
+      this.error = "";
+      try {
+        return await PreviewMaintenance(req);
+      } catch (error) {
+        this.error = String(error);
+        throw error;
+      }
+    },
+    async execute(req: maintenance.ExecuteRequest) {
+      this.error = "";
+      try {
+        // Preview first so a stale session or unsupported request is rejected
+        // before anything is changed.
+        await PreviewMaintenance(req);
+        const report = await ExecuteMaintenance(req);
+        this.lastReport = report;
+        return report;
+      } catch (error) {
+        this.error = String(error);
+        throw error;
+      }
+    },
+    async refreshBackups() {
+      try {
+        this.backups = (await ListBackups()) ?? [];
+        return this.backups;
+      } catch (error) {
+        this.error = String(error);
+        return [];
+      }
+    },
+    async restoreBackup(id: string) {
+      this.error = "";
+      try {
+        const report = await RestoreBackup(id);
+        this.lastReport = report;
+        return report;
+      } catch (error) {
+        this.error = String(error);
+        throw error;
+      }
+    },
+  },
+});

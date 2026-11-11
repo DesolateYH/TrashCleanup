@@ -10,6 +10,10 @@ export function CancelLargeFiles() {
   return window['go']['main']['App']['CancelLargeFiles']();
 }
 
+export function CancelMaintenance() {
+  return window['go']['main']['App']['CancelMaintenance']();
+}
+
 export function CancelScan() {
   return window['go']['main']['App']['CancelScan']();
 }
@@ -20,6 +24,10 @@ export function CleanJunk(arg1) {
 
 export function DeleteFiles(arg1) {
   return window['go']['main']['App']['DeleteFiles'](arg1);
+}
+
+export function ExecuteMaintenance(arg1) {
+  return window['go']['main']['App']['ExecuteMaintenance'](arg1);
 }
 
 export function GetAdminStatus() {
@@ -34,8 +42,16 @@ export function GetConfigWarning() {
   return window['go']['main']['App']['GetConfigWarning']();
 }
 
+export function GetMaintenanceModules() {
+  return window['go']['main']['App']['GetMaintenanceModules']();
+}
+
 export function GetRules() {
   return window['go']['main']['App']['GetRules']();
+}
+
+export function ListBackups() {
+  return window['go']['main']['App']['ListBackups']();
 }
 
 export function ListDrives() {
@@ -50,8 +66,16 @@ export function OpenLogFolder() {
   return window['go']['main']['App']['OpenLogFolder']();
 }
 
+export function PreviewMaintenance(arg1) {
+  return window['go']['main']['App']['PreviewMaintenance'](arg1);
+}
+
 export function RelaunchElevated() {
   return window['go']['main']['App']['RelaunchElevated']();
+}
+
+export function RestoreBackup(arg1) {
+  return window['go']['main']['App']['RestoreBackup'](arg1);
 }
 
 export function SaveConfig(arg1) {
@@ -68,4 +92,8 @@ export function ScanJunk(arg1) {
 
 export function ScanLargeFiles(arg1) {
   return window['go']['main']['App']['ScanLargeFiles'](arg1);
+}
+
+export function ScanMaintenance(arg1) {
+  return window['go']['main']['App']['ScanMaintenance'](arg1);
 }
