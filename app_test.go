@@ -399,6 +399,7 @@ func TestAppInitMaintenanceWiresServiceAndBackups(t *testing.T) {
 		"registry.residue",
 		"files.emptyfolders",
 		"files.brokenshortcuts",
+		"files.oldinstallers",
 	}
 	if len(modules) != len(wantModules) {
 		t.Fatalf("unexpected module count: got %+v", modules)

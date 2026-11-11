@@ -8,6 +8,7 @@ import (
 	"trashcleanup/internal/maintenance/modules/emptyfolders"
 	"trashcleanup/internal/maintenance/modules/fontcache"
 	"trashcleanup/internal/maintenance/modules/hibernation"
+	"trashcleanup/internal/maintenance/modules/oldinstallers"
 	"trashcleanup/internal/maintenance/modules/registryresidue"
 	"trashcleanup/internal/maintenance/modules/restorepoints"
 	"trashcleanup/internal/maintenance/modules/startup"
@@ -33,5 +34,6 @@ func registerMaintenanceModules(env *maintenance.Env) []maintenance.Module {
 		registryresidue.New(),
 		emptyfolders.New(),
 		brokenshortcuts.New(),
+		oldinstallers.New(),
 	}
 }
