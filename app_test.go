@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,6 +123,89 @@ func TestDeleteFilesDefaultsToRecycle(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal("fake recycle must not remove the file")
+	}
+}
+
+func TestDeleteFilesRecycleErrorKeepsFileAndSession(t *testing.T) {
+	app := newDeleteTestApp(t)
+	path := filepath.Join(t.TempDir(), "recycle-error.tmp")
+	writeTestFile(t, path)
+	app.addSessionPaths([]string{path})
+	app.recycleFn = func(paths []string) (winutil.RecycleResult, error) {
+		return winutil.RecycleResult{Skipped: paths, Errors: []string{"recycle failed"}},
+			errors.New("recycle failed")
+	}
+
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedFiles != 0 || report.FreedBytes != 0 {
+		t.Fatalf("failed recycle must not count as deleted: %+v", report)
+	}
+	if report.SkippedCount != 1 || len(report.Skipped) != 1 {
+		t.Fatalf("failed recycle must be reported as skipped: %+v", report)
+	}
+	if len(report.Errors) == 0 || !strings.Contains(strings.Join(report.Errors, "|"), "recycle failed") {
+		t.Fatalf("failed recycle must be reported as an error: %+v", report.Errors)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("file must be kept after a failed recycle: %v", err)
+	}
+	canonical, err := safety.CanonicalPath(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !app.sessionAllows(canonical, time.Now()) {
+		t.Fatal("session entry must be kept after a failed recycle")
+	}
+}
+
+// TestDeleteFilesRecycleRefusalKeepsFile covers a native recycle that reports
+// failure through RecycleResult without returning an error.
+func TestDeleteFilesRecycleRefusalKeepsFile(t *testing.T) {
+	app := newDeleteTestApp(t)
+	path := filepath.Join(t.TempDir(), "not-recyclable.tmp")
+	writeTestFile(t, path)
+	app.addSessionPaths([]string{path})
+	app.recycleFn = func(paths []string) (winutil.RecycleResult, error) {
+		return winutil.RecycleResult{Skipped: paths, Errors: []string{"shell cannot recycle"}}, nil
+	}
+
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedFiles != 0 || report.SkippedCount != 1 {
+		t.Fatalf("refused recycle must be skipped: %+v", report)
+	}
+	if len(report.Errors) == 0 {
+		t.Fatalf("refused recycle must populate Errors: %+v", report)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("file must be kept after a refused recycle: %v", err)
+	}
+}
+
+func TestDeleteFilesPermanentBypassesRecycle(t *testing.T) {
+	app := newDeleteTestApp(t)
+	path := filepath.Join(t.TempDir(), "permanent.tmp")
+	size := writeTestFile(t, path)
+	app.addSessionPaths([]string{path})
+	app.recycleFn = func([]string) (winutil.RecycleResult, error) {
+		t.Fatal("Permanent=true must not call the recycle operation")
+		return winutil.RecycleResult{}, nil
+	}
+
+	report, err := app.DeleteFiles(FileDeleteRequest{Paths: []string{path}, Permanent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.DeletedFiles != 1 || report.FreedBytes != size {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("permanent delete must remove the file, stat err = %v", err)
 	}
 }
 
