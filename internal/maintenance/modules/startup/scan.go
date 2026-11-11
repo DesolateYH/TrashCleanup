@@ -201,7 +201,10 @@ func scanEntries(ctx context.Context, env *maintenance.Env, opts maintenance.Sca
 	merged := make([]scanEntry, 0, len(active)+len(backupEntries))
 	for _, entry := range active {
 		if entry.kind == kindTask {
-			if backup, ok := backupByID[entry.item.ID]; ok && backup.restorable && entry.item.State == stateDisabled {
+			// Prefer any backup row, including a corrupt one, so a damaged
+			// backup is surfaced as unknown instead of being masked by the
+			// task's own disabled state.
+			if backup, ok := backupByID[entry.item.ID]; ok && entry.item.State == stateDisabled {
 				merged = append(merged, backup)
 				delete(backupByID, entry.item.ID)
 				continue
@@ -219,7 +222,9 @@ func scanEntries(ctx context.Context, env *maintenance.Env, opts maintenance.Sca
 	if !opts.IncludeMicrosoftTasks {
 		visible := make([]scanEntry, 0, len(merged))
 		for _, entry := range merged {
-			if entry.kind == kindTask && isMicrosoftTaskPath(entry.item.Meta["taskPath"]) {
+			// Filter only active Microsoft task rows. Backup-derived rows stay
+			// visible so a task disabled by TrashCleanup can always be restored.
+			if entry.kind == kindTask && entry.backupID == "" && isMicrosoftTaskPath(entry.item.Meta["taskPath"]) {
 				continue
 			}
 			visible = append(visible, entry)
@@ -252,15 +257,34 @@ func scanScheduledTasks(ctx context.Context, env *maintenance.Env) ([]scanEntry,
 		Args:    []string{"-NoProfile", "-NonInteractive", "-Command", taskScanScript},
 		Timeout: taskCommandTimeout,
 	})
-	if err != nil {
-		return nil, []string{"查询计划任务失败: " + commandOutputDetail(out, err)}, nil
+	stderr := strings.TrimSpace(out.Stderr)
+	if strings.TrimSpace(out.Stdout) == "" {
+		if err != nil {
+			return nil, []string{"查询计划任务失败: " + commandOutputDetail(out, err)}, nil
+		}
+		if stderr != "" {
+			return nil, []string{"查询计划任务失败: " + stderr}, nil
+		}
+		return nil, nil, nil
 	}
-	if stderr := strings.TrimSpace(out.Stderr); stderr != "" {
-		return nil, []string{"查询计划任务失败: " + stderr}, nil
+
+	// Valid stdout is authoritative even when PowerShell also wrote a
+	// non-terminating warning to stderr or returned a non-zero status.
+	tasks, warnings, parseErr := parseScheduledTasks(out.Stdout)
+	if parseErr != nil {
+		detail := "解析计划任务列表失败: " + parseErr.Error()
+		if err != nil {
+			detail += "；" + commandOutputDetail(out, err)
+		} else if stderr != "" {
+			detail += "；输出：" + stderr
+		}
+		return nil, []string{detail}, nil
 	}
-	tasks, warnings, err := parseScheduledTasks(out.Stdout)
 	if err != nil {
-		return nil, []string{"解析计划任务列表失败: " + err.Error()}, nil
+		warnings = append(warnings, "查询计划任务返回错误: "+commandOutputDetail(out, err))
+	}
+	if stderr != "" {
+		warnings = append(warnings, "查询计划任务警告: "+stderr)
 	}
 	entries := make([]scanEntry, 0, len(tasks))
 	for _, task := range tasks {

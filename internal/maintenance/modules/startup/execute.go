@@ -133,8 +133,9 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 			}
 			if err != nil {
 				if mutated {
-					// The active item was disabled even though its backup could
-					// not be removed; report it as affected and surface the error.
+					// The active item was removed/disabled even though its
+					// backup could not be removed; report it as affected and
+					// surface the error.
 					report.Affected++
 				}
 				handleExecutionError(&report, ctx, entry, err)
@@ -228,6 +229,11 @@ func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenan
 		if entry.item.RequiresAdmin && !env.IsAdmin {
 			continue
 		}
+		// Execute refuses unknown-state active tasks for disable/delete; do not
+		// advertise those actions in the preview.
+		if entry.kind == kindTask && entry.active && entry.item.State == stateUnknown {
+			continue
+		}
 		switch req.Action {
 		case actionDisable:
 			if !entry.active {
@@ -300,7 +306,7 @@ func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenan
 			}
 		}
 		if hasTaskEntries(eligible) {
-			lines = append(lines, "计划任务会先禁用并写入备份，随后删除该备份。")
+			lines = append(lines, "计划任务会先写入备份，再通过 Unregister-ScheduledTask 注销任务；注销成功后才会删除该备份。")
 		}
 	}
 	return strings.Join(lines, "\n"), nil
@@ -439,23 +445,17 @@ func disableShortcut(env *maintenance.Env, entry scanEntry) (maintenance.Backup,
 }
 
 const (
-	taskVerbDisable = "Disable-ScheduledTask"
-	taskVerbEnable  = "Enable-ScheduledTask"
+	taskVerbDisable    = "Disable-ScheduledTask"
+	taskVerbEnable     = "Enable-ScheduledTask"
+	taskVerbUnregister = "Unregister-ScheduledTask"
 )
 
-// disableTask records the task's original enabled state before disabling it.
-// Scheduled tasks are never removed, so the backup is what makes a later
-// enable/restore possible.
-func disableTask(ctx context.Context, env *maintenance.Env, entry scanEntry) (maintenance.Backup, error) {
-	if ctx.Err() != nil {
-		return maintenance.Backup{}, ctx.Err()
-	}
+// createTaskBackup records the task's original enabled state and identity
+// before a mutation. Backups are always written before Disable/Unregister.
+func createTaskBackup(env *maintenance.Env, entry scanEntry, description string) (maintenance.Backup, string, string, error) {
 	taskPath, taskName, err := taskTarget(entry.key, entry.name)
 	if err != nil {
-		return maintenance.Backup{}, err
-	}
-	if entry.item.State == stateUnknown {
-		return maintenance.Backup{}, errors.New("启动项: 计划任务状态未知，无法安全禁用")
+		return maintenance.Backup{}, "", "", err
 	}
 	record := taskRecord{
 		Kind:       kindTask,
@@ -465,10 +465,10 @@ func disableTask(ctx context.Context, env *maintenance.Env, entry scanEntry) (ma
 	}
 	data, err := json.Marshal(record)
 	if err != nil {
-		return maintenance.Backup{}, fmt.Errorf("序列化计划任务备份失败: %w", err)
+		return maintenance.Backup{}, "", "", fmt.Errorf("序列化计划任务备份失败: %w", err)
 	}
 	const fileName = "task-0001.json"
-	backup, err := env.Backups.Create(moduleID, "禁用计划任务 "+taskName, map[string][]byte{fileName: data},
+	backup, err := env.Backups.Create(moduleID, description+taskName, map[string][]byte{fileName: data},
 		[]maintenance.ManifestItem{{
 			Kind:  kindTask,
 			Key:   taskPath,
@@ -476,12 +476,67 @@ func disableTask(ctx context.Context, env *maintenance.Env, entry scanEntry) (ma
 			File:  fileName,
 		}})
 	if err != nil {
-		return maintenance.Backup{}, fmt.Errorf("写入计划任务备份失败: %w", err)
+		return maintenance.Backup{}, "", "", fmt.Errorf("写入计划任务备份失败: %w", err)
+	}
+	return backup, taskPath, taskName, nil
+}
+
+// disableTask records the task's original enabled state before disabling it.
+// Scheduled tasks are not removed by disable, so the backup is what makes a
+// later enable/restore possible.
+func disableTask(ctx context.Context, env *maintenance.Env, entry scanEntry) (maintenance.Backup, error) {
+	if ctx.Err() != nil {
+		return maintenance.Backup{}, ctx.Err()
+	}
+	if entry.item.State == stateUnknown {
+		return maintenance.Backup{}, errors.New("启动项: 计划任务状态未知，无法安全禁用")
+	}
+	backup, taskPath, taskName, err := createTaskBackup(env, entry, "禁用计划任务 ")
+	if err != nil {
+		return maintenance.Backup{}, err
 	}
 	if err := runScheduledTaskCommand(ctx, env, taskVerbDisable, taskPath, taskName); err != nil {
 		return backup, err
 	}
 	return backup, nil
+}
+
+// deleteTaskEntry backs up an active task and then unregisters it from Windows.
+// The backup is removed only after unregistration succeeds; a failed
+// unregistration leaves the backup (and task) recoverable.
+func deleteTaskEntry(ctx context.Context, env *maintenance.Env, entry scanEntry) (string, bool, error) {
+	if entry.active {
+		if entry.item.State == stateUnknown {
+			return "", false, errors.New("启动项: 计划任务状态未知，无法安全删除")
+		}
+		backup, taskPath, taskName, err := createTaskBackup(env, entry, "删除计划任务 ")
+		if err != nil {
+			return backup.ID, false, err
+		}
+		if err := runScheduledTaskCommand(ctx, env, taskVerbUnregister, taskPath, taskName); err != nil {
+			return backup.ID, false, err
+		}
+		if err := removeBackupsForItem(env, entry.item.ID, backup); err != nil {
+			return backup.ID, true, err
+		}
+		return backup.ID, true, nil
+	}
+
+	if entry.backupID == "" {
+		return "", false, errItemGone
+	}
+	taskPath, taskName, err := taskTarget(entry.key, entry.name)
+	if err != nil {
+		return entry.backupID, false, err
+	}
+	if err := runScheduledTaskCommand(ctx, env, taskVerbUnregister, taskPath, taskName); err != nil {
+		return entry.backupID, false, err
+	}
+	fallback := maintenance.Backup{ID: entry.backupID, Dir: entry.backupDir, ModuleID: moduleID}
+	if err := removeBackupsForItem(env, entry.item.ID, fallback); err != nil {
+		return entry.backupID, true, err
+	}
+	return entry.backupID, true, nil
 }
 
 // taskTarget normalizes and validates a task path/name before it is written to
@@ -550,7 +605,11 @@ func runScheduledTaskCommand(ctx context.Context, env *maintenance.Env, verb, ta
 	if err != nil {
 		return err
 	}
-	script := fmt.Sprintf("%s -TaskPath %s -TaskName %s -ErrorAction Stop", verb, quotedPath, quotedName)
+	suffix := " -ErrorAction Stop"
+	if verb == taskVerbUnregister {
+		suffix = " -Confirm:$false" + suffix
+	}
+	script := fmt.Sprintf("%s -TaskPath %s -TaskName %s%s", verb, quotedPath, quotedName, suffix)
 	out, err := env.Runner.Run(ctx, maintenance.Command{
 		Exe:     "powershell.exe",
 		Args:    []string{"-NoProfile", "-NonInteractive", "-Command", script},
@@ -627,6 +686,9 @@ func findManifestItem(manifest maintenance.Manifest, kind, file, id string) (mai
 }
 
 func deleteEntry(ctx context.Context, env *maintenance.Env, entry scanEntry) (string, bool, error) {
+	if entry.kind == kindTask {
+		return deleteTaskEntry(ctx, env, entry)
+	}
 	fallback := maintenance.Backup{ID: entry.backupID, Dir: entry.backupDir, ModuleID: moduleID}
 	if entry.active {
 		backup, err := disableEntry(ctx, env, entry)
