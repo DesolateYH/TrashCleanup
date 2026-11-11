@@ -22,6 +22,7 @@ interface CardDef {
 interface CardState {
   rootInput: string;
   days: number;
+  canceled: boolean;
   selection: Set<string>;
   previewing: boolean;
   executing: boolean;
@@ -104,6 +105,7 @@ function makeState(): CardState {
   return {
     rootInput: "",
     days: DEFAULT_OLDER_THAN_DAYS,
+    canceled: false,
     selection: new Set<string>(),
     previewing: false,
     executing: false,
@@ -263,6 +265,7 @@ async function scanCard(card: CardDef, keepReport = false) {
   const state = states[card.id];
   state.error = "";
   state.notice = "";
+  state.canceled = false;
   state.request = null;
   state.confirmItems = [];
   state.selection = new Set();
@@ -279,11 +282,16 @@ async function scanCard(card: CardDef, keepReport = false) {
     if (card.showDays) options.olderThanDays = String(daysValue(card));
     const result = await store.scan([card.id], parseRoots(state.rootInput), options, true);
     if (!result) {
-      if (store.error && /cancel/i.test(store.error)) {
-        state.notice = "扫描已取消，结果可能不完整。";
-      } else {
-        state.error = store.error || "扫描失败，请重试。";
-      }
+      state.error = store.error || "扫描失败，请重试。";
+    } else if (result.canceled) {
+      // A cancelled scan still resolves with a normal ScanResult where the
+      // module may be missing or only partially populated. Discard that card's
+      // result so stale or partial items are never presented as a completed
+      // scan, and explain the state explicitly.
+      state.canceled = true;
+      state.notice = "扫描已取消，本次扫描未完成，结果未保留。";
+      state.selection = new Set();
+      store.clearResult(card.id);
     } else if (!store.results[card.id]) {
       state.error = "扫描结果中没有该模块，请检查模块是否已启用。";
     }
@@ -418,11 +426,11 @@ async function confirmExecute(card: CardDef) {
   }
 }
 
-async function locate(path: string) {
+async function locate(card: CardDef, path: string) {
   try {
     await OpenInExplorer(path);
   } catch (error) {
-    store.error = String(error);
+    states[card.id].error = `无法在资源管理器中定位：${String(error)}`;
   }
 }
 </script>
@@ -543,7 +551,16 @@ async function locate(path: string) {
           {{ warning }}
         </p>
 
-        <div v-if="!view.result && !isScanning(view.card)" class="org-empty">
+        <div
+          v-if="view.state.canceled && !isScanning(view.card)"
+          class="org-empty"
+        >
+          <p>扫描已取消。</p>
+          <p class="tiny muted">
+            本次扫描未完成，未保留结果；可调整设置后重新扫描。
+          </p>
+        </div>
+        <div v-else-if="!view.result && !isScanning(view.card)" class="org-empty">
           <p>尚未扫描{{ view.card.title }}。</p>
           <p class="tiny muted">
             可以选择扫描目录后点击“开始扫描”；留空时使用默认目录。
@@ -621,7 +638,9 @@ async function locate(path: string) {
               <span class="org-item-size">
                 {{ item.bytes > 0 ? formatBytes(item.bytes) : "—" }}
               </span>
-              <button class="btn small ghost" @click="locate(item.path)">定位</button>
+              <button class="btn small ghost" @click="locate(view.card, item.path)">
+                定位
+              </button>
             </div>
           </div>
         </div>

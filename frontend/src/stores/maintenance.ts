@@ -106,6 +106,13 @@ export const useMaintenanceStore = defineStore("maintenance", {
         this.progress = null;
       }
     },
+    clearResult(moduleId: string) {
+      // Drop a module's result without touching the others, so a cancelled
+      // per-module scan cannot leave stale rows on screen.
+      const results = { ...this.results };
+      delete results[moduleId];
+      this.results = results;
+    },
     async scanStartup(includeMicrosoftTasks: boolean) {
       // Keep the checkbox in sync with the result across page navigations.
       this.startupIncludeMicrosoftTasks = includeMicrosoftTasks;

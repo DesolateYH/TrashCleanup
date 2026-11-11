@@ -339,7 +339,7 @@ async function locate(path: string) {
       </ul>
       <p v-if="selectedFiles.length > 8" class="muted">另有 {{ selectedFiles.length - 8 }} 个文件未列出。</p>
       <label class="select-all permanent-option">
-        <input v-model="permanent" type="checkbox" />
+        <input v-model="permanent" type="checkbox" :disabled="deleting" />
         永久删除（不进入回收站）
       </label>
     </ConfirmDialog>

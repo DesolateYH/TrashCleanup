@@ -12,7 +12,7 @@ defineProps<{ report: cleaner.CleanReport; title?: string }>();
     <div class="report-body">
       <strong>{{ title ?? "已释放" }} {{ formatBytes(report.freedBytes) }}</strong>
       <p class="muted">
-        删除 {{ formatCount(report.deletedFiles) }} 个文件，跳过
+        处理 {{ formatCount(report.deletedFiles) }} 个文件，跳过
         {{ formatCount(report.skippedCount) }} 项 ·
         {{ formatDuration(report.durationMs) }}
       </p>
