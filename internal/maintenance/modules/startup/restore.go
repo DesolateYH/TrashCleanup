@@ -112,6 +112,15 @@ func restoreManifestItem(ctx context.Context, env *maintenance.Env, backup maint
 			return errors.New("备份记录与清单不一致")
 		}
 		return restoreShortcutRecord(ctx, env, record)
+	case kindTask:
+		var record taskRecord
+		if err := json.Unmarshal(data, &record); err != nil {
+			return fmt.Errorf("备份记录损坏: %w", err)
+		}
+		if !taskRecordMatches(record, item) {
+			return errors.New("备份记录与清单不一致")
+		}
+		return restoreTaskRecord(ctx, env, record)
 	default:
 		return fmt.Errorf("不支持的条目类型 %q", item.Kind)
 	}
@@ -184,6 +193,23 @@ func restoreShortcutRecord(ctx context.Context, env *maintenance.Env, record sho
 	return restoreApproved(env.Registry, source.Hive, 0, approvedFolderKey, fileName, record.Approved, record.ApprovedPresent)
 }
 
+// restoreTaskRecord re-enables a task only when the backup says it was enabled
+// before TrashCleanup disabled it. A task that was already disabled is a
+// successful no-op: the original state is already in place.
+func restoreTaskRecord(ctx context.Context, env *maintenance.Env, record taskRecord) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	taskPath, taskName, err := taskTarget(record.TaskPath, record.TaskName)
+	if err != nil {
+		return err
+	}
+	if !record.WasEnabled {
+		return nil
+	}
+	return runScheduledTaskCommand(ctx, env, taskVerbEnable, taskPath, taskName)
+}
+
 func restoreApproved(reg maintenance.RegistryAccess, hive maintenance.Hive, view uint32, key, name string, approved []byte, present bool) error {
 	if present {
 		if err := reg.SetBinary(hive, view, key, name, approved); err != nil {
@@ -205,6 +231,8 @@ func manifestItemRequiresAdmin(env *maintenance.Env, item maintenance.ManifestIt
 		if source, ok := allowedStartupFolder(env, item.Key); ok {
 			return source.RequiresAdmin
 		}
+	case kindTask:
+		return true
 	}
 	return false
 }
@@ -215,6 +243,8 @@ func manifestItemPath(item maintenance.ManifestItem) string {
 		return fmt.Sprintf(`%s\%s\%s`, item.Hive, item.Key, item.Value)
 	case kindShortcut:
 		return filepath.Join(item.Key, item.Value)
+	case kindTask:
+		return taskDisplayPath(item.Key, item.Value)
 	default:
 		return item.File
 	}

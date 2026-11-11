@@ -10,9 +10,54 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"trashcleanup/internal/maintenance"
 )
+
+const (
+	// taskScanScript lists logon-triggered tasks. It is a fixed script: task
+	// names are never interpolated here, only parsed from its JSON output.
+	taskScanScript = `Get-ScheduledTask | Where-Object { $_.Triggers.CimClass.CimClassName -match 'Logon' } | Select-Object TaskName,TaskPath,State | ConvertTo-Json -Compress`
+
+	// taskCommandTimeout bounds Get/Disable/Enable-ScheduledTask so a stuck
+	// PowerShell does not block the whole maintenance run.
+	taskCommandTimeout = 2 * time.Minute
+)
+
+// scheduledTask is one Get-ScheduledTask row as emitted by ConvertTo-Json.
+// State accepts both the enum name and its numeric serialization.
+type scheduledTask struct {
+	TaskName string    `json:"TaskName"`
+	TaskPath string    `json:"TaskPath"`
+	State    taskState `json:"State"`
+}
+
+type taskState string
+
+// UnmarshalJSON accepts the string and numeric forms PowerShell may emit for
+// an enum value, plus null for a missing state.
+func (s *taskState) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*s = ""
+		return nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var value string
+		if err := json.Unmarshal(data, &value); err != nil {
+			return err
+		}
+		*s = taskState(value)
+		return nil
+	}
+	var value json.Number
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	*s = taskState(value.String())
+	return nil
+}
 
 // scanEntry is the internal representation of a scan item. It carries the
 // location and backup identity needed for execution, which Item.Meta only
@@ -56,7 +101,7 @@ func (m module) Scan(ctx context.Context, env *maintenance.Env, opts maintenance
 		return result, ctx.Err()
 	}
 
-	entries, warnings, errs, err := scanEntries(ctx, env)
+	entries, warnings, errs, err := scanEntries(ctx, env, opts)
 	result.Warnings = append(result.Warnings, warnings...)
 	result.Errors = append(result.Errors, errs...)
 	if err != nil {
@@ -72,7 +117,7 @@ func (m module) Scan(ctx context.Context, env *maintenance.Env, opts maintenance
 	return result, nil
 }
 
-func scanEntries(ctx context.Context, env *maintenance.Env) ([]scanEntry, []string, []string, error) {
+func scanEntries(ctx context.Context, env *maintenance.Env, opts maintenance.ScanOptions) ([]scanEntry, []string, []string, error) {
 	if env == nil {
 		return nil, nil, nil, errors.New("启动项: Env 不能为空")
 	}
@@ -134,20 +179,52 @@ func scanEntries(ctx context.Context, env *maintenance.Env) ([]scanEntry, []stri
 		}
 	}
 
+	taskEntries, taskWarnings, taskErr := scanScheduledTasks(ctx, env)
+	warnings = append(warnings, taskWarnings...)
+	if taskErr != nil {
+		return nil, warnings, errs, taskErr
+	}
+	active = append(active, taskEntries...)
+
 	backupEntries, backupWarnings, backupErrs := scanBackupEntries(env)
 	warnings = append(warnings, backupWarnings...)
 	errs = append(errs, backupErrs...)
 
-	activeIDs := make(map[string]bool, len(active))
-	for _, entry := range active {
-		activeIDs[entry.item.ID] = true
-	}
-	merged := append([]scanEntry{}, active...)
+	// Backups normally lose to an active item with the same stable ID. A
+	// scheduled task is not removed by disable, so when it is currently
+	// disabled and we hold a restorable backup, the backup row is the one that
+	// carries the original state and stays enableable.
+	backupByID := make(map[string]scanEntry, len(backupEntries))
 	for _, entry := range backupEntries {
-		if activeIDs[entry.item.ID] {
-			continue
+		backupByID[entry.item.ID] = entry
+	}
+	merged := make([]scanEntry, 0, len(active)+len(backupEntries))
+	for _, entry := range active {
+		if entry.kind == kindTask {
+			if backup, ok := backupByID[entry.item.ID]; ok && backup.restorable && entry.item.State == stateDisabled {
+				merged = append(merged, backup)
+				delete(backupByID, entry.item.ID)
+				continue
+			}
 		}
 		merged = append(merged, entry)
+		delete(backupByID, entry.item.ID)
+	}
+	for _, entry := range backupEntries {
+		if backup, ok := backupByID[entry.item.ID]; ok {
+			merged = append(merged, backup)
+			delete(backupByID, entry.item.ID)
+		}
+	}
+	if !opts.IncludeMicrosoftTasks {
+		visible := make([]scanEntry, 0, len(merged))
+		for _, entry := range merged {
+			if entry.kind == kindTask && isMicrosoftTaskPath(entry.item.Meta["taskPath"]) {
+				continue
+			}
+			visible = append(visible, entry)
+		}
+		merged = visible
 	}
 	sort.SliceStable(merged, func(i, j int) bool {
 		left := strings.ToLower(merged[i].item.Name)
@@ -158,6 +235,122 @@ func scanEntries(ctx context.Context, env *maintenance.Env) ([]scanEntry, []stri
 		return merged[i].item.ID < merged[j].item.ID
 	})
 	return merged, warnings, errs, nil
+}
+
+// scanScheduledTasks runs the fixed task query and turns each logon-triggered
+// task into an item. Task-scan failures are warnings: the registry and folder
+// sources must still be reported if PowerShell is unavailable.
+func scanScheduledTasks(ctx context.Context, env *maintenance.Env) ([]scanEntry, []string, error) {
+	if ctx.Err() != nil {
+		return nil, nil, ctx.Err()
+	}
+	if env.Runner == nil {
+		return nil, []string{"命令执行器未配置，已跳过计划任务扫描。"}, nil
+	}
+	out, err := env.Runner.Run(ctx, maintenance.Command{
+		Exe:     "powershell.exe",
+		Args:    []string{"-NoProfile", "-NonInteractive", "-Command", taskScanScript},
+		Timeout: taskCommandTimeout,
+	})
+	if err != nil {
+		return nil, []string{"查询计划任务失败: " + commandOutputDetail(out, err)}, nil
+	}
+	if stderr := strings.TrimSpace(out.Stderr); stderr != "" {
+		return nil, []string{"查询计划任务失败: " + stderr}, nil
+	}
+	tasks, warnings, err := parseScheduledTasks(out.Stdout)
+	if err != nil {
+		return nil, []string{"解析计划任务列表失败: " + err.Error()}, nil
+	}
+	entries := make([]scanEntry, 0, len(tasks))
+	for _, task := range tasks {
+		entries = append(entries, buildTaskEntry(task))
+	}
+	return entries, warnings, nil
+}
+
+// parseScheduledTasks accepts the empty output produced when the filter matches
+// nothing, a single JSON object, or a JSON array. Invalid rows are reported as
+// warnings and never become items.
+func parseScheduledTasks(stdout string) ([]scheduledTask, []string, error) {
+	trimmed := strings.TrimSpace(stdout)
+	if trimmed == "" || strings.EqualFold(trimmed, "null") {
+		return nil, nil, nil
+	}
+
+	var tasks []scheduledTask
+	if strings.HasPrefix(trimmed, "[") {
+		if err := json.Unmarshal([]byte(trimmed), &tasks); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		var single scheduledTask
+		if err := json.Unmarshal([]byte(trimmed), &single); err != nil {
+			return nil, nil, err
+		}
+		tasks = []scheduledTask{single}
+	}
+
+	valid := make([]scheduledTask, 0, len(tasks))
+	warnings := []string{}
+	for _, task := range tasks {
+		name := task.TaskName
+		path := normalizeTaskPath(task.TaskPath)
+		if strings.TrimSpace(name) == "" {
+			warnings = append(warnings, "计划任务条目缺少名称，已忽略。")
+			continue
+		}
+		if err := validateTaskTarget(path, name); err != nil {
+			warnings = append(warnings, fmt.Sprintf("计划任务 %q 无效，已忽略: %v", name, err))
+			continue
+		}
+		task.TaskPath = path
+		valid = append(valid, task)
+	}
+	return valid, warnings, nil
+}
+
+func buildTaskEntry(task scheduledTask) scanEntry {
+	path := normalizeTaskPath(task.TaskPath)
+	display := taskDisplayPath(path, task.TaskName)
+	state := taskStateFor(string(task.State))
+	meta := map[string]string{
+		"source":   sourceTask,
+		"taskPath": path,
+		"taskName": task.TaskName,
+		"command":  display,
+		"scope":    scopeLabel(true),
+	}
+	return scanEntry{
+		item: maintenance.Item{
+			ID:                taskID(path, task.TaskName),
+			Name:              task.TaskName,
+			Detail:            fmt.Sprintf("来源：计划任务；任务：%s；状态：%s", display, stateLabel(state)),
+			Path:              display,
+			Risk:              maintenance.RiskMedium,
+			RequiresAdmin:     true,
+			State:             state,
+			SelectedByDefault: false,
+			Meta:              meta,
+		},
+		kind:    kindTask,
+		key:     path,
+		name:    task.TaskName,
+		command: display,
+		active:  true,
+	}
+}
+
+// commandOutputDetail appends the command's own diagnostic output to an error.
+func commandOutputDetail(out maintenance.CommandOutput, err error) string {
+	detail := strings.TrimSpace(out.Stderr)
+	if detail == "" {
+		detail = strings.TrimSpace(out.Stdout)
+	}
+	if detail != "" {
+		return fmt.Sprintf("%v（输出：%s）", err, detail)
+	}
+	return err.Error()
 }
 
 func readApprovedForScan(reg maintenance.RegistryAccess, hive maintenance.Hive, view uint32, key, name string) ([]byte, bool) {
@@ -288,6 +481,8 @@ func scanBackupEntries(env *maintenance.Env) ([]scanEntry, []string, []string) {
 				entry = backupValueEntry(env, backup, i+1, item)
 			case kindShortcut:
 				entry = backupShortcutEntry(env, backup, i+1, item)
+			case kindTask:
+				entry = backupTaskEntry(env, backup, i+1, item)
 			default:
 				continue
 			}
@@ -450,6 +645,64 @@ func backupShortcutEntry(env *maintenance.Env, backup maintenance.Backup, index 
 	}
 }
 
+func backupTaskEntry(env *maintenance.Env, backup maintenance.Backup, index int, item maintenance.ManifestItem) scanEntry {
+	id := taskID(item.Key, item.Value)
+	if item.File == "" {
+		return unknownBackupEntryWithID(env, backup, index, item, id, "备份记录缺少计划任务数据文件，无法启用")
+	}
+	data, err := env.Backups.LoadFile(backup.ID, item.File)
+	if err != nil {
+		return unknownBackupEntryWithID(env, backup, index, item, id, "计划任务备份数据缺失，无法启用")
+	}
+	var record taskRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		return unknownBackupEntryWithID(env, backup, index, item, id, "计划任务备份记录损坏，无法启用")
+	}
+	if !taskRecordMatches(record, item) {
+		return unknownBackupEntryWithID(env, backup, index, item, id, "计划任务备份记录与清单不一致，无法启用")
+	}
+	path := normalizeTaskPath(record.TaskPath)
+	if _, _, err := taskTarget(path, record.TaskName); err != nil {
+		return unknownBackupEntryWithID(env, backup, index, item, id, "计划任务备份记录包含无效目标，无法启用")
+	}
+	display := taskDisplayPath(path, record.TaskName)
+	detail := fmt.Sprintf("由 TrashCleanup 于 %s 禁用；任务：%s；备份：%s", formatBackupTime(backup), display, backup.ID)
+	if !record.WasEnabled {
+		detail = fmt.Sprintf("由 TrashCleanup 于 %s 记录（原本已禁用）；任务：%s；备份：%s", formatBackupTime(backup), display, backup.ID)
+	}
+	meta := map[string]string{
+		"source":     sourceTask,
+		"taskPath":   path,
+		"taskName":   record.TaskName,
+		"command":    display,
+		"scope":      scopeLabel(true),
+		"wasEnabled": strconv.FormatBool(record.WasEnabled),
+		"backupId":   backup.ID,
+		"backupItem": strconv.Itoa(index),
+	}
+	return scanEntry{
+		item: maintenance.Item{
+			ID:                id,
+			Name:              record.TaskName,
+			Detail:            detail,
+			Path:              display,
+			Risk:              maintenance.RiskMedium,
+			RequiresAdmin:     true,
+			State:             stateDisabled,
+			SelectedByDefault: false,
+			Meta:              meta,
+		},
+		kind:           kindTask,
+		key:            path,
+		name:           record.TaskName,
+		command:        display,
+		backupID:       backup.ID,
+		backupDir:      backup.Dir,
+		backupItemFile: item.File,
+		restorable:     true,
+	}
+}
+
 func unknownBackupEntry(env *maintenance.Env, backup maintenance.Backup, index int, item maintenance.ManifestItem) scanEntry {
 	return unknownBackupEntryWithID(env, backup, index, item, manifestItemID(item), "备份记录缺失或损坏，无法启用")
 }
@@ -506,6 +759,24 @@ func unknownBackupEntryWithID(env *maintenance.Env, backup maintenance.Backup, i
 		meta["source"] = sourceFolder
 		meta["file"] = filepath.Join(item.Key, item.Value)
 		meta["scope"] = scopeLabel(requiresAdmin)
+	case kindTask:
+		path := normalizeTaskPath(item.Key)
+		display := taskDisplayPath(path, item.Value)
+		entry.item = maintenance.Item{
+			ID:                id,
+			Name:              item.Value,
+			Detail:            fmt.Sprintf("%s；备份：%s", reason, backup.ID),
+			Path:              display,
+			Risk:              maintenance.RiskMedium,
+			RequiresAdmin:     true,
+			State:             stateUnknown,
+			SelectedByDefault: false,
+		}
+		meta["source"] = sourceTask
+		meta["taskPath"] = path
+		meta["taskName"] = item.Value
+		meta["command"] = display
+		meta["scope"] = scopeLabel(true)
 	default:
 		entry.item = maintenance.Item{ID: id, Name: item.Value, State: stateUnknown}
 	}

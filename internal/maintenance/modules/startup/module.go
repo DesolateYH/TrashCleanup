@@ -1,7 +1,8 @@
 // Package startup manages programs that start automatically at sign-in from
-// the HKCU/HKLM Run and RunOnce registry keys and from the per-user and common
-// Startup folders. Disabling always writes a verified backup first; enabling
-// restores the original value or shortcut and its StartupApproved bytes.
+// the HKCU/HKLM Run and RunOnce registry keys, the per-user and common Startup
+// folders, and logon-triggered scheduled tasks. Disabling always writes a
+// verified backup first; enabling restores the original value, shortcut, or
+// task state.
 package startup
 
 import (
@@ -25,10 +26,12 @@ const (
 
 	kindValue    = "startupValue"
 	kindShortcut = "startupShortcut"
+	kindTask     = "startupTask"
 
 	sourceRun     = "run"
 	sourceRunOnce = "runonce"
 	sourceFolder  = "startupFolder"
+	sourceTask    = "task"
 
 	userStartupRel = `Microsoft\Windows\Start Menu\Programs\Startup`
 
@@ -85,7 +88,7 @@ func (module) Meta() maintenance.Meta {
 		ID:            moduleID,
 		Group:         maintenance.GroupStartup,
 		Name:          "启动项",
-		Description:   "查看并管理登录 Windows 时自动启动的程序，来源包括 HKCU/HKLM 的 Run、RunOnce 以及用户和公共启动文件夹。禁用前会先写入可恢复的备份。",
+		Description:   "查看并管理登录 Windows 时自动启动的程序，来源包括 HKCU/HKLM 的 Run、RunOnce、用户和公共启动文件夹，以及登录触发的计划任务。禁用前会先写入可恢复的备份。",
 		Risk:          maintenance.RiskMedium,
 		RequiresAdmin: false,
 		DefaultScan:   false,
@@ -95,7 +98,7 @@ func (module) Meta() maintenance.Meta {
 			{Name: actionDelete, Label: "永久删除启动项"},
 		},
 		SupportsBackup: true,
-		Notice:         "禁用会先备份再移除启动项；启用可从备份恢复。永久删除会移除备份且无法恢复。HKLM 条目和公共启动文件夹需要管理员权限。",
+		Notice:         "禁用会先备份再移除启动项；启用可从备份恢复。永久删除会移除备份且无法恢复。HKLM 条目、公共启动文件夹和计划任务需要管理员权限；计划任务默认不显示 Microsoft 内置任务。",
 	}
 }
 
@@ -235,6 +238,62 @@ func shortcutRecordMatches(record shortcutRecord, item maintenance.ManifestItem)
 		strings.EqualFold(record.FileName, item.Value)
 }
 
+// taskRecord is the JSON payload stored for a disabled logon-triggered
+// scheduled task. Scheduled tasks cannot be removed like Run values, so the
+// backup records whether the task was enabled before TrashCleanup disabled it.
+type taskRecord struct {
+	Kind       string `json:"kind"`
+	TaskPath   string `json:"taskPath"`
+	TaskName   string `json:"taskName"`
+	WasEnabled bool   `json:"wasEnabled"`
+}
+
+func taskRecordMatches(record taskRecord, item maintenance.ManifestItem) bool {
+	return record.Kind == kindTask &&
+		strings.EqualFold(normalizeTaskPath(record.TaskPath), normalizeTaskPath(item.Key)) &&
+		strings.EqualFold(record.TaskName, item.Value)
+}
+
+// normalizeTaskPath makes a scheduled-task folder path comparable across
+// scans: TaskPath is always rooted and ends with a backslash.
+func normalizeTaskPath(path string) string {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return `\`
+	}
+	if !strings.HasPrefix(trimmed, `\`) {
+		trimmed = `\` + trimmed
+	}
+	if !strings.HasSuffix(trimmed, `\`) {
+		trimmed += `\`
+	}
+	return trimmed
+}
+
+// taskDisplayPath renders a task path and name for Item.Path and Meta labels.
+func taskDisplayPath(taskPath, taskName string) string {
+	return normalizeTaskPath(taskPath) + taskName
+}
+
+// isMicrosoftTaskPath reports whether a task lives under \Microsoft\.
+func isMicrosoftTaskPath(taskPath string) bool {
+	return strings.HasPrefix(strings.ToLower(normalizeTaskPath(taskPath)), `\microsoft\`)
+}
+
+// taskStateFor maps a Get-ScheduledTask State value to an item state. Windows
+// PowerShell may serialize the enum as a name or as its numeric value, so both
+// forms are accepted. Queued and Unknown stay unknown.
+func taskStateFor(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "ready", "running", "3", "4":
+		return stateEnabled
+	case "disabled", "1":
+		return stateDisabled
+	default:
+		return stateUnknown
+	}
+}
+
 func valueID(hive maintenance.Hive, view uint32, key, name string) string {
 	return maintenance.StableID(
 		moduleID,
@@ -255,19 +314,30 @@ func shortcutID(folder, fileName string) string {
 	)
 }
 
+func taskID(taskPath, taskName string) string {
+	return maintenance.StableID(
+		moduleID,
+		kindTask,
+		strings.ToLower(normalizeTaskPath(taskPath)),
+		strings.ToLower(taskName),
+	)
+}
+
 func manifestItemID(item maintenance.ManifestItem) string {
 	switch item.Kind {
 	case kindValue:
 		return valueID(maintenance.Hive(item.Hive), item.View, item.Key, item.Value)
 	case kindShortcut:
 		return shortcutID(item.Key, item.Value)
+	case kindTask:
+		return taskID(item.Key, item.Value)
 	default:
 		return ""
 	}
 }
 
 func isOurKind(kind string) bool {
-	return kind == kindValue || kind == kindShortcut
+	return kind == kindValue || kind == kindShortcut || kind == kindTask
 }
 
 func classifyApproved(approved []byte, present bool) string {

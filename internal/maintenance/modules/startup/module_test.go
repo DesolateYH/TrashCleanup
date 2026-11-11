@@ -29,7 +29,12 @@ const (
 
 func newTestEnv(t *testing.T) (*maintenance.Env, *maintenance.FileBackupStore) {
 	t.Helper()
-	env := modules.NewEnv(t, &modules.FakeRunner{})
+	return newTestEnvWithRunner(t, &modules.FakeRunner{})
+}
+
+func newTestEnvWithRunner(t *testing.T, runner *modules.FakeRunner) (*maintenance.Env, *maintenance.FileBackupStore) {
+	t.Helper()
+	env := modules.NewEnv(t, runner)
 	env.Registry = registrytest.NewFake()
 	store, err := maintenance.NewFileBackupStore(filepath.Join(t.TempDir(), "backups"))
 	if err != nil {
@@ -63,7 +68,12 @@ func writeShortcut(t *testing.T, dir, name string, data []byte) string {
 
 func scanResult(t *testing.T, mod maintenance.Module, env *maintenance.Env) maintenance.ModuleResult {
 	t.Helper()
-	result, err := mod.Scan(context.Background(), env, maintenance.ScanOptions{}, nil)
+	return scanWithOptions(t, mod, env, maintenance.ScanOptions{})
+}
+
+func scanWithOptions(t *testing.T, mod maintenance.Module, env *maintenance.Env, opts maintenance.ScanOptions) maintenance.ModuleResult {
+	t.Helper()
+	result, err := mod.Scan(context.Background(), env, opts, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +115,14 @@ func setTypedValue(t *testing.T, reg maintenance.RegistryAccess, hive maintenanc
 	if err := setter.SetRegValue(hive, view, path, value); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func commandScript(t *testing.T, runner *modules.FakeRunner) string {
+	t.Helper()
+	if runner.Last.Exe != "powershell.exe" || len(runner.Last.Args) != 4 || runner.Last.Args[2] != "-Command" {
+		t.Fatalf("unexpected command: %+v", runner.Last)
+	}
+	return runner.Last.Args[3]
 }
 
 func TestStartupMeta(t *testing.T) {
@@ -842,5 +860,336 @@ func TestStartupSystemItemRequiresAdmin(t *testing.T) {
 	}
 	if _, err := env.Registry.GetString(maintenance.HiveCurrentUser, 0, testRunKey, "UserApp"); !errors.Is(err, winreg.ErrNotExist) {
 		t.Fatalf("user item must be disabled: %v", err)
+	}
+}
+
+func TestStartupIncludesLogonTasksAndFiltersMicrosoft(t *testing.T) {
+	runner := &modules.FakeRunner{Output: maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"AppUpdate","TaskPath":"\\Vendor\\","State":"Ready"},
+      {"TaskName":"Defrag","TaskPath":"\\Microsoft\\Windows\\Defrag\\","State":"Ready"}
+    ]`}}
+	env, _ := newTestEnvWithRunner(t, runner)
+	mod := New()
+
+	result := scanWithOptions(t, mod, env, maintenance.ScanOptions{})
+	if len(result.Items) != 1 || !strings.Contains(result.Items[0].Path, "AppUpdate") {
+		t.Fatalf("Microsoft task must be filtered by default: %+v", result.Items)
+	}
+	item := result.Items[0]
+	if item.Name != "AppUpdate" || item.State != "enabled" || !item.RequiresAdmin || item.SelectedByDefault {
+		t.Fatalf("unexpected task item: %+v", item)
+	}
+	if item.Meta["source"] != "task" || item.Meta["taskPath"] != `\Vendor\` || item.Meta["taskName"] != "AppUpdate" {
+		t.Fatalf("task metadata incomplete: %+v", item.Meta)
+	}
+
+	rescan := scanResult(t, mod, env)
+	if len(rescan.Items) != 1 || rescan.Items[0].ID != item.ID {
+		t.Fatalf("task stable ID changed: %q -> %+v", item.ID, rescan.Items)
+	}
+
+	resultAll := scanWithOptions(t, mod, env, maintenance.ScanOptions{IncludeMicrosoftTasks: true})
+	if len(resultAll.Items) != 2 {
+		t.Fatalf("include Microsoft failed: %+v", resultAll)
+	}
+	defrag := itemByName(t, resultAll.Items, "Defrag")
+	if !strings.Contains(defrag.Path, `\Microsoft\Windows\Defrag\`) {
+		t.Fatalf("Microsoft task path missing: %+v", defrag)
+	}
+}
+
+func TestStartupLogonTaskSingleObjectAndStatusMapping(t *testing.T) {
+	runner := &modules.FakeRunner{Output: maintenance.CommandOutput{Stdout: `{"TaskName":"Solo","TaskPath":"\\Vendor\\","State":1}`}}
+	env, _ := newTestEnvWithRunner(t, runner)
+	mod := New()
+
+	result := scanResult(t, mod, env)
+	if len(result.Items) != 1 || result.Items[0].State != "disabled" {
+		t.Fatalf("single JSON object with numeric state must be parsed: %+v", result.Items)
+	}
+	firstID := result.Items[0].ID
+
+	runner.Output = maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"Off","TaskPath":"\\Vendor\\","State":"Disabled"},
+      {"TaskName":"Live","TaskPath":"\\Vendor\\","State":"Running"},
+      {"TaskName":"Queued","TaskPath":"\\Vendor\\","State":"Queued"},
+      {"TaskName":"NumericReady","TaskPath":"\\Vendor\\","State":4}
+    ]`}
+	result = scanResult(t, mod, env)
+	if len(result.Items) != 4 {
+		t.Fatalf("unexpected task count: %+v", result.Items)
+	}
+	states := map[string]string{}
+	for _, item := range result.Items {
+		states[item.Name] = item.State
+	}
+	if states["Off"] != "disabled" || states["Live"] != "enabled" || states["NumericReady"] != "enabled" || states["Queued"] != "unknown" {
+		t.Fatalf("unexpected task states: %+v", states)
+	}
+	if firstID == "" || result.Items[0].ID == "" {
+		t.Fatal("task IDs must not be empty")
+	}
+}
+
+func TestStartupLogonTaskMalformedJSONIsWarning(t *testing.T) {
+	runner := &modules.FakeRunner{Output: maintenance.CommandOutput{Stdout: `[{"TaskName":`}}
+	env, _ := newTestEnvWithRunner(t, runner)
+
+	result := scanResult(t, New(), env)
+	if len(result.Items) != 0 {
+		t.Fatalf("malformed JSON must not produce fake items: %+v", result.Items)
+	}
+	if len(result.Warnings) == 0 {
+		t.Fatal("malformed JSON must be reported as a warning")
+	}
+}
+
+func TestStartupDisableAndEnableLogonTask(t *testing.T) {
+	runner := &modules.FakeRunner{Output: maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"AppUpdate","TaskPath":"\\Vendor\\","State":"Ready"}
+    ]`}}
+	env, store := newTestEnvWithRunner(t, runner)
+	mod := New()
+
+	item := scanResult(t, mod, env).Items[0]
+	preview, err := mod.Preview(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "startup.items", ItemIDs: []string{item.ID}, Action: "disable",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(preview, "Disable-ScheduledTask") {
+		t.Fatalf("disable preview must list the task action: %q", preview)
+	}
+
+	report := executeAction(t, mod, env, item.ID, "disable")
+	if report.Affected != 1 || report.BackupID == "" {
+		t.Fatalf("unexpected disable report: %+v", report)
+	}
+	wantDisable := `Disable-ScheduledTask -TaskPath '\Vendor\' -TaskName 'AppUpdate' -ErrorAction Stop`
+	if got := commandScript(t, runner); got != wantDisable {
+		t.Fatalf("unexpected disable command:\n got: %s\nwant: %s", got, wantDisable)
+	}
+
+	backup, manifest, err := store.Load(report.BackupID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Items) != 1 {
+		t.Fatalf("unexpected task backup manifest: %+v", manifest)
+	}
+	manifestItem := manifest.Items[0]
+	if manifestItem.Kind != kindTask || manifestItem.Key != `\Vendor\` || manifestItem.Value != "AppUpdate" {
+		t.Fatalf("task backup identity missing: %+v", manifestItem)
+	}
+	data, err := store.LoadFile(backup.ID, manifestItem.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record taskRecord
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	if record.TaskPath != `\Vendor\` || record.TaskName != "AppUpdate" || !record.WasEnabled {
+		t.Fatalf("task backup must record the original enabled state: %+v", record)
+	}
+
+	runner.Output = maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"AppUpdate","TaskPath":"\\Vendor\\","State":"Disabled"}
+    ]`}
+	disabled := scanResult(t, mod, env).Items
+	if len(disabled) != 1 || disabled[0].State != "disabled" || disabled[0].ID != item.ID {
+		t.Fatalf("disabled task must stay visible with a stable ID: %+v", disabled)
+	}
+	if disabled[0].Meta["backupId"] != report.BackupID {
+		t.Fatalf("disabled task must reference its backup: %+v", disabled[0].Meta)
+	}
+	if !strings.Contains(disabled[0].Detail, "TrashCleanup") {
+		t.Fatalf("disabled task must say it was disabled by TrashCleanup: %+v", disabled[0])
+	}
+	enablePreview, err := mod.Preview(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "startup.items", ItemIDs: []string{disabled[0].ID}, Action: "enable",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(enablePreview, "Enable-ScheduledTask") {
+		t.Fatalf("enable preview must list the task action: %q", enablePreview)
+	}
+
+	enableReport := executeAction(t, mod, env, disabled[0].ID, "enable")
+	if enableReport.Affected != 1 {
+		t.Fatalf("unexpected enable report: %+v", enableReport)
+	}
+	wantEnable := `Enable-ScheduledTask -TaskPath '\Vendor\' -TaskName 'AppUpdate' -ErrorAction Stop`
+	if got := commandScript(t, runner); got != wantEnable {
+		t.Fatalf("unexpected enable command:\n got: %s\nwant: %s", got, wantEnable)
+	}
+
+	runner.Output = maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"AppUpdate","TaskPath":"\\Vendor\\","State":"Ready"}
+    ]`}
+	active := scanResult(t, mod, env).Items
+	if len(active) != 1 || active[0].State != "enabled" || active[0].Meta["backupId"] != "" {
+		t.Fatalf("an enabled task must win over its stale backup: %+v", active)
+	}
+}
+
+func TestStartupTaskArgumentsEscapeSingleQuotes(t *testing.T) {
+	runner := &modules.FakeRunner{Output: maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"App's Update","TaskPath":"\\Vendor's\\","State":"Ready"}
+    ]`}}
+	env, _ := newTestEnvWithRunner(t, runner)
+
+	item := scanResult(t, New(), env).Items[0]
+	executeAction(t, New(), env, item.ID, "disable")
+
+	want := `Disable-ScheduledTask -TaskPath '\Vendor''s\' -TaskName 'App''s Update' -ErrorAction Stop`
+	if got := commandScript(t, runner); got != want {
+		t.Fatalf("task arguments must be single-quote escaped:\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func TestStartupUnknownTaskStateIsNotDisabled(t *testing.T) {
+	runner := &modules.FakeRunner{Output: maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"Queued","TaskPath":"\\Vendor\\","State":"Queued"}
+    ]`}}
+	env, store := newTestEnvWithRunner(t, runner)
+	mod := New()
+	item := scanResult(t, mod, env).Items[0]
+
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "startup.items", ItemIDs: []string{item.ID}, Action: "disable",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Affected != 0 || len(report.Errors) == 0 {
+		t.Fatalf("unknown task state must not be disabled: %+v", report)
+	}
+	backups, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("unknown task state must not create a backup: %+v", backups)
+	}
+}
+
+func TestStartupTaskDeleteDisablesAndRemovesBackup(t *testing.T) {
+	runner := &modules.FakeRunner{Output: maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"AppUpdate","TaskPath":"\\Vendor\\","State":"Ready"}
+    ]`}}
+	env, store := newTestEnvWithRunner(t, runner)
+	mod := New()
+	item := scanResult(t, mod, env).Items[0]
+
+	report := executeAction(t, mod, env, item.ID, "delete")
+	if report.Affected != 1 || report.BackupID == "" {
+		t.Fatalf("unexpected task delete report: %+v", report)
+	}
+	if got := commandScript(t, runner); !strings.Contains(got, "Disable-ScheduledTask") {
+		t.Fatalf("delete must disable the task first: %q", got)
+	}
+	backups, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("delete must remove the task backup: %+v", backups)
+	}
+
+	runner.Output = maintenance.CommandOutput{Stdout: `[
+      {"TaskName":"AppUpdate","TaskPath":"\\Vendor\\","State":"Disabled"}
+    ]`}
+	remaining := scanResult(t, mod, env).Items
+	if len(remaining) != 1 || remaining[0].Meta["backupId"] != "" {
+		t.Fatalf("deleted task must not resurface as a restorable row: %+v", remaining)
+	}
+}
+
+func TestStartupTaskRestoreHonorsWasEnabled(t *testing.T) {
+	runner := &modules.FakeRunner{}
+	env, store := newTestEnvWithRunner(t, runner)
+	restorer := New().(maintenance.BackupRestorer)
+
+	createBackup := func(name string, wasEnabled bool) (maintenance.Backup, maintenance.Manifest) {
+		t.Helper()
+		record := taskRecord{Kind: kindTask, TaskPath: `\Vendor\`, TaskName: name, WasEnabled: wasEnabled}
+		data, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backup, err := store.Create("startup.items", "task", map[string][]byte{"task-0001.json": data},
+			[]maintenance.ManifestItem{{
+				Kind: kindTask, Key: `\Vendor\`, Value: name, File: "task-0001.json",
+			}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, manifest, err := store.Load(backup.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return backup, manifest
+	}
+
+	enabled, enabledManifest := createBackup("WasEnabled", true)
+	report, err := restorer.Restore(context.Background(), env, enabled, enabledManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Affected != 1 {
+		t.Fatalf("unexpected restore report: %+v", report)
+	}
+	if got := commandScript(t, runner); !strings.Contains(got, "Enable-ScheduledTask") {
+		t.Fatalf("restore must re-enable the task: %q", got)
+	}
+
+	disabled, disabledManifest := createBackup("WasDisabled", false)
+	runs := len(runner.Runs)
+	report, err = restorer.Restore(context.Background(), env, disabled, disabledManifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Affected != 1 {
+		t.Fatalf("restore of an originally disabled task must succeed: %+v", report)
+	}
+	if len(runner.Runs) != runs {
+		t.Fatalf("restore of an originally disabled task must not run anything: %+v", runner.Runs[runs:])
+	}
+}
+
+func TestStartupTaskRestoreRejectsInjection(t *testing.T) {
+	runner := &modules.FakeRunner{}
+	env, store := newTestEnvWithRunner(t, runner)
+	restorer := New().(maintenance.BackupRestorer)
+
+	record := taskRecord{Kind: kindTask, TaskPath: `\Vendor\`, TaskName: "Evil'\nInjected", WasEnabled: true}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := store.Create("startup.items", "injection", map[string][]byte{"task-0001.json": data},
+		[]maintenance.ManifestItem{{
+			Kind: kindTask, Key: `\Vendor\`, Value: record.TaskName, File: "task-0001.json",
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, manifest, err := store.Load(backup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := restorer.Restore(context.Background(), env, backup, manifest)
+	if err == nil {
+		t.Fatal("task restore must reject newline injection")
+	}
+	if report.Affected != 0 {
+		t.Fatalf("injected task must not be restored: %+v", report)
+	}
+	if len(runner.Runs) != 0 {
+		t.Fatalf("injected task must not run a command: %+v", runner.Runs)
 	}
 }

@@ -56,7 +56,9 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 		report.RestoreHint = "已永久删除的启动项及其备份无法恢复。"
 	}
 
-	entries, warnings, errs, scanErr := scanEntries(ctx, env)
+	// Execution resolves IDs against the full task list so an item scanned
+	// with IncludeMicrosoftTasks stays actionable.
+	entries, warnings, errs, scanErr := scanEntries(ctx, env, maintenance.ScanOptions{IncludeMicrosoftTasks: true})
 	report.Warnings = append(report.Warnings, warnings...)
 	report.Errors = append(report.Errors, errs...)
 	if scanErr != nil {
@@ -155,6 +157,15 @@ func validateAction(action string) error {
 	}
 }
 
+func hasTaskEntries(entries []scanEntry) bool {
+	for _, entry := range entries {
+		if entry.kind == kindTask {
+			return true
+		}
+	}
+	return false
+}
+
 func handleExecutionError(report *maintenance.Report, ctx context.Context, entry scanEntry, err error) {
 	if errors.Is(err, errItemGone) {
 		report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: entry.item.ID, Reason: reasonItemNotFound})
@@ -187,7 +198,7 @@ func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenan
 		return "", errors.New("启动项: 备份存储未配置")
 	}
 
-	entries, _, _, err := scanEntries(ctx, env)
+	entries, _, _, err := scanEntries(ctx, env, maintenance.ScanOptions{IncludeMicrosoftTasks: true})
 	if err != nil {
 		return "", err
 	}
@@ -258,15 +269,21 @@ func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenan
 	switch req.Action {
 	case actionDisable:
 		lines = append(lines,
-			"执行前会先写入并校验备份，备份成功后才删除 Run 值或移走快捷方式；备份失败时不会修改启动项。",
+			"执行前会先写入并校验备份，备份成功后才删除 Run 值、移走快捷方式或禁用计划任务；备份失败时不会修改启动项。",
 			"备份位置：TrashCleanup 备份目录（可在“备份”页查看）；需要恢复时可在启动项页点击“启用”。",
 		)
+		if hasTaskEntries(eligible) {
+			lines = append(lines, "计划任务会先记录原始状态，再通过 Disable-ScheduledTask 禁用。")
+		}
 	case actionEnable:
 		lines = append(lines,
-			"将从启动项备份恢复原来的 Run 值或快捷方式，并写回原始的 StartupApproved 状态。",
+			"将从启动项备份恢复原来的 Run 值、快捷方式或计划任务状态，并写回原始的 StartupApproved 状态。",
 		)
 		if len(backupDirs) > 0 {
 			lines = append(lines, "备份位置："+strings.Join(backupDirs, "；"))
+		}
+		if hasTaskEntries(eligible) {
+			lines = append(lines, "计划任务通过 Enable-ScheduledTask 恢复；备份记录原本为禁用状态时不执行任何命令。")
 		}
 		lines = append(lines, "恢复后条目仍在启动项列表中，状态变为已启用。")
 	case actionDelete:
@@ -282,6 +299,9 @@ func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenan
 				break
 			}
 		}
+		if hasTaskEntries(eligible) {
+			lines = append(lines, "计划任务会先禁用并写入备份，随后删除该备份。")
+		}
 	}
 	return strings.Join(lines, "\n"), nil
 }
@@ -295,6 +315,8 @@ func disableEntry(ctx context.Context, env *maintenance.Env, entry scanEntry) (m
 		return disableValue(env, entry)
 	case kindShortcut:
 		return disableShortcut(env, entry)
+	case kindTask:
+		return disableTask(ctx, env, entry)
 	default:
 		return maintenance.Backup{}, fmt.Errorf("启动项: 未知条目类型 %q", entry.kind)
 	}
@@ -414,6 +436,133 @@ func disableShortcut(env *maintenance.Env, entry scanEntry) (maintenance.Backup,
 		return backup, fmt.Errorf("删除快捷方式失败: %w", err)
 	}
 	return backup, nil
+}
+
+const (
+	taskVerbDisable = "Disable-ScheduledTask"
+	taskVerbEnable  = "Enable-ScheduledTask"
+)
+
+// disableTask records the task's original enabled state before disabling it.
+// Scheduled tasks are never removed, so the backup is what makes a later
+// enable/restore possible.
+func disableTask(ctx context.Context, env *maintenance.Env, entry scanEntry) (maintenance.Backup, error) {
+	if ctx.Err() != nil {
+		return maintenance.Backup{}, ctx.Err()
+	}
+	taskPath, taskName, err := taskTarget(entry.key, entry.name)
+	if err != nil {
+		return maintenance.Backup{}, err
+	}
+	if entry.item.State == stateUnknown {
+		return maintenance.Backup{}, errors.New("启动项: 计划任务状态未知，无法安全禁用")
+	}
+	record := taskRecord{
+		Kind:       kindTask,
+		TaskPath:   taskPath,
+		TaskName:   taskName,
+		WasEnabled: entry.item.State == stateEnabled,
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("序列化计划任务备份失败: %w", err)
+	}
+	const fileName = "task-0001.json"
+	backup, err := env.Backups.Create(moduleID, "禁用计划任务 "+taskName, map[string][]byte{fileName: data},
+		[]maintenance.ManifestItem{{
+			Kind:  kindTask,
+			Key:   taskPath,
+			Value: taskName,
+			File:  fileName,
+		}})
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("写入计划任务备份失败: %w", err)
+	}
+	if err := runScheduledTaskCommand(ctx, env, taskVerbDisable, taskPath, taskName); err != nil {
+		return backup, err
+	}
+	return backup, nil
+}
+
+// taskTarget normalizes and validates a task path/name before it is written to
+// a backup or used in a command.
+func taskTarget(taskPath, taskName string) (string, string, error) {
+	path := normalizeTaskPath(taskPath)
+	if err := validateTaskTarget(path, taskName); err != nil {
+		return "", "", err
+	}
+	return path, taskName, nil
+}
+
+// validateTaskTarget rejects empty or malformed task identities. Single quotes
+// are legal in both parts and are escaped by psQuote; control characters and
+// path separators in a task name are never valid and are rejected outright.
+func validateTaskTarget(taskPath, taskName string) error {
+	if taskPath == "" || !strings.HasPrefix(taskPath, `\`) {
+		return errors.New("计划任务路径必须以反斜杠开头")
+	}
+	if hasControlChars(taskPath) {
+		return errors.New("计划任务路径包含控制字符")
+	}
+	if taskName == "" {
+		return errors.New("计划任务名称不能为空")
+	}
+	if strings.ContainsAny(taskName, `\/`) {
+		return errors.New("计划任务名称不能包含路径分隔符")
+	}
+	if hasControlChars(taskName) {
+		return errors.New("计划任务名称包含控制字符")
+	}
+	return nil
+}
+
+func hasControlChars(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// psQuote renders value as a PowerShell single-quoted literal, doubling any
+// embedded single quote. The resulting script is passed as one argument to
+// powershell.exe -Command through Env.Runner; no cmd.exe shell is involved.
+func psQuote(value string) (string, error) {
+	if hasControlChars(value) {
+		return "", errors.New("计划任务参数包含控制字符")
+	}
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'", nil
+}
+
+func runScheduledTaskCommand(ctx context.Context, env *maintenance.Env, verb, taskPath, taskName string) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if env.Runner == nil {
+		return errors.New("启动项: 命令执行器未配置")
+	}
+	quotedPath, err := psQuote(taskPath)
+	if err != nil {
+		return err
+	}
+	quotedName, err := psQuote(taskName)
+	if err != nil {
+		return err
+	}
+	script := fmt.Sprintf("%s -TaskPath %s -TaskName %s -ErrorAction Stop", verb, quotedPath, quotedName)
+	out, err := env.Runner.Run(ctx, maintenance.Command{
+		Exe:     "powershell.exe",
+		Args:    []string{"-NoProfile", "-NonInteractive", "-Command", script},
+		Timeout: taskCommandTimeout,
+	})
+	if err != nil {
+		return fmt.Errorf("启动项: %s 计划任务失败: %s", verb, commandOutputDetail(out, err))
+	}
+	if stderr := strings.TrimSpace(out.Stderr); stderr != "" {
+		return fmt.Errorf("启动项: %s 计划任务失败: %s", verb, stderr)
+	}
+	return nil
 }
 
 func currentValue(reg maintenance.RegistryAccess, hive maintenance.Hive, view uint32, key, name string) (maintenance.RegValue, bool, error) {
