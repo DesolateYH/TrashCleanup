@@ -40,6 +40,8 @@ const (
 	reasonOutsideRoot   = "outside_allowed_root"
 	reasonRequiresAdmin = "requires_admin"
 	reasonRecycleFailed = "recycle_failed"
+	reasonTargetExists  = "target_exists"
+	reasonUnverified    = "unverified_target"
 )
 
 // scanRoot describes one directory scanned for shortcuts. The common Start
@@ -52,11 +54,12 @@ type scanRoot struct {
 	trusted       bool
 }
 
-// scannedShortcut maps an opaque item ID to the shortcut path and whether
-// recycling it needs administrator rights.
+// scannedShortcut maps an opaque item ID to the shortcut path, whether
+// recycling it needs administrator rights, and the state recorded at scan time.
 type scannedShortcut struct {
 	path          string
 	requiresAdmin bool
+	state         string
 }
 
 // scannedTarget is one selected item resolved through the most recent scan.
@@ -64,6 +67,7 @@ type scannedTarget struct {
 	id            string
 	path          string
 	requiresAdmin bool
+	state         string
 }
 
 // module implements maintenance.Module for broken shortcuts. It remembers the
@@ -116,10 +120,10 @@ func (m *module) Scan(ctx context.Context, env *maintenance.Env, opts maintenanc
 	if env == nil {
 		return result, errors.New("失效快捷方式: Env 不能为空")
 	}
+	m.reset()
 	if env.ResolveShortcut == nil {
 		return result, errors.New("失效快捷方式: 快捷方式解析未配置")
 	}
-	m.reset()
 
 	roots, rootWarnings, explicitRoots := resolveRoots(env, opts.Roots)
 	for _, warning := range rootWarnings {
@@ -164,7 +168,7 @@ func (m *module) Scan(ctx context.Context, env *maintenance.Env, opts maintenanc
 			}
 			result.Items = append(result.Items, item)
 			result.ItemCount++
-			scanned[item.ID] = scannedShortcut{path: item.Path, requiresAdmin: item.RequiresAdmin}
+			scanned[item.ID] = scannedShortcut{path: item.Path, requiresAdmin: item.RequiresAdmin, state: item.State}
 			emitProgress(progress, item, result.ItemCount)
 		}); err != nil {
 			return result, err
@@ -209,7 +213,11 @@ func (m *module) Execute(ctx context.Context, env *maintenance.Env, req maintena
 			break
 		}
 
-		if reason := checkShortcut(env, exclusions, roots, trustedRoots, target); reason != "" {
+		reason := checkShortcut(env, exclusions, roots, trustedRoots, target)
+		if reason == "" {
+			reason = verifyBrokenTarget(env, target)
+		}
+		if reason != "" {
 			report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: target.id, Reason: reason})
 			logResult(env, target.path, "skipped", reason)
 			if reason != reasonAlreadyGone {
@@ -263,19 +271,45 @@ func (m *module) Preview(ctx context.Context, env *maintenance.Env, req maintena
 		return "未选择任何失效快捷方式。", nil
 	}
 
-	lines := []string{fmt.Sprintf("将把以下 %d 个失效快捷方式移入回收站：", len(selected))}
+	roots, trustedRoots, exclusions := m.executionContext(env)
+	var broken []scannedTarget
+	var skipped []string
 	for _, target := range selected {
-		suffix := ""
-		if target.requiresAdmin {
-			suffix = "（需要管理员权限）"
+		reason := checkShortcut(env, exclusions, roots, trustedRoots, target)
+		if reason == "" {
+			reason = verifyBrokenTarget(env, target)
 		}
-		lines = append(lines, "- "+target.path+suffix)
+		if reason != "" {
+			skipped = append(skipped, fmt.Sprintf("- %s：%s", target.path, reasonText(reason)))
+			continue
+		}
+		broken = append(broken, target)
 	}
-	lines = append(lines,
-		"",
-		"执行前会再次确认路径仍是本次扫描目录中的 .lnk 文件；不符合条件的项目会跳过。",
-		"快捷方式只会移入回收站，可在回收站中还原，不会永久删除。",
-	)
+
+	lines := []string{}
+	if len(broken) == 0 {
+		lines = append(lines, "没有仍处于失效状态的快捷方式可供移入回收站。")
+	} else {
+		lines = append(lines, fmt.Sprintf("将把以下 %d 个失效快捷方式移入回收站：", len(broken)))
+		for _, target := range broken {
+			suffix := ""
+			if target.requiresAdmin {
+				suffix = "（需要管理员权限）"
+			}
+			lines = append(lines, "- "+target.path+suffix)
+		}
+	}
+	if len(skipped) > 0 {
+		lines = append(lines, "", "以下已选择项目不会移入回收站：")
+		lines = append(lines, skipped...)
+	}
+	if len(broken) > 0 {
+		lines = append(lines,
+			"",
+			"执行前会再次确认快捷方式仍然失效且路径安全；不符合条件的项目会跳过。",
+			"快捷方式只会移入回收站，可在回收站中还原，不会永久删除。",
+		)
+	}
 	return strings.Join(lines, "\n"), nil
 }
 
@@ -302,6 +336,7 @@ func (m *module) lookup(ids []string) (selected []scannedTarget, unknown []strin
 			id:            id,
 			path:          target.path,
 			requiresAdmin: target.requiresAdmin,
+			state:         target.state,
 		})
 	}
 	return selected, unknown
@@ -697,6 +732,31 @@ func checkShortcut(env *maintenance.Env, exclusions []string, roots []scanRoot, 
 	return ""
 }
 
+// verifyBrokenTarget re-checks a selected shortcut's target immediately before
+// execution or preview. Scan-time unknown items always fail closed because
+// there was never positive evidence that the target was missing. Ready items
+// are resolved again: an existing target means the shortcut was repaired, a
+// missing target is still broken, and any resolution or stat error is
+// unverified.
+func verifyBrokenTarget(env *maintenance.Env, target scannedTarget) string {
+	if target.state != stateReady {
+		return reasonUnverified
+	}
+	if env == nil || env.ResolveShortcut == nil {
+		return reasonUnverified
+	}
+	resolved, err := env.ResolveShortcut(target.path)
+	if err != nil || strings.TrimSpace(resolved) == "" {
+		return reasonUnverified
+	}
+	if _, statErr := os.Stat(resolved); statErr == nil {
+		return reasonTargetExists
+	} else if errors.Is(statErr, fs.ErrNotExist) {
+		return ""
+	}
+	return reasonUnverified
+}
+
 func rootPaths(roots []scanRoot) []string {
 	paths := make([]string, 0, len(roots))
 	for _, root := range roots {
@@ -746,6 +806,10 @@ func reasonText(reason string) string {
 		return "路径不在本次扫描的快捷方式目录内"
 	case reasonRequiresAdmin:
 		return "需要管理员权限"
+	case reasonTargetExists:
+		return "快捷方式目标已存在（期间已修复）"
+	case reasonUnverified:
+		return "无法再次确认快捷方式目标状态"
 	default:
 		return reason
 	}

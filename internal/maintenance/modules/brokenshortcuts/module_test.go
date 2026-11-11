@@ -438,7 +438,7 @@ func TestBrokenShortcutsExecuteRejectsPathOutsideRoot(t *testing.T) {
 	writeShortcut(t, outside)
 	mod := New().(*module)
 	mod.mu.Lock()
-	mod.scanned = map[string]scannedShortcut{"outside": {path: outside}}
+	mod.scanned = map[string]scannedShortcut{"outside": {path: outside, state: stateReady}}
 	mod.roots = []scanRoot{{path: root}}
 	mod.mu.Unlock()
 
@@ -626,6 +626,214 @@ func TestBrokenShortcutsScanResetsStaleItems(t *testing.T) {
 	}
 	if len(report.Skipped) != 1 || report.Skipped[0].Reason != reasonUnknownItem {
 		t.Fatalf("a new scan must discard stale IDs: %+v", report)
+	}
+}
+
+func TestBrokenShortcutsExecuteSkipsRepairedTarget(t *testing.T) {
+	env := testEnv(t)
+	root := t.TempDir()
+	broken := filepath.Join(root, "broken.lnk")
+	writeShortcut(t, broken)
+	target := filepath.Join(t.TempDir(), "missing.exe")
+	env.ResolveShortcut = func(string) (string, error) { return target, nil }
+	mod := New()
+	result := scanRoots(t, mod, env, maintenance.ScanOptions{Roots: []string{root}})
+	if len(result.Items) != 1 || result.Items[0].State != stateReady {
+		t.Fatalf("unexpected scan: %+v", result)
+	}
+
+	// Repair the shortcut's target after the scan.
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID,
+		ItemIDs:  []string{result.Items[0].ID},
+		Action:   actionRecycle,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Affected != 0 || len(report.Skipped) != 1 || report.Skipped[0].Reason != reasonTargetExists {
+		t.Fatalf("a repaired shortcut must be skipped: %+v", report)
+	}
+	if calls := modules.RecycleCalls(); len(calls) != 0 {
+		t.Fatalf("a repaired shortcut must not be recycled: %+v", calls)
+	}
+	if _, statErr := os.Stat(broken); statErr != nil {
+		t.Fatalf("a repaired shortcut must be kept: %v", statErr)
+	}
+}
+
+func TestBrokenShortcutsExecuteSkipsUnknownItem(t *testing.T) {
+	env := testEnv(t)
+	root := t.TempDir()
+	unknown := filepath.Join(root, "unknown.lnk")
+	writeShortcut(t, unknown)
+	env.ResolveShortcut = func(string) (string, error) {
+		return "", errors.New("损坏的快捷方式")
+	}
+	mod := New()
+	result := scanRoots(t, mod, env, maintenance.ScanOptions{Roots: []string{root}})
+	if len(result.Items) != 1 || result.Items[0].State != stateUnknown {
+		t.Fatalf("unexpected scan: %+v", result)
+	}
+
+	// The resolver now reports a missing target, but the item was never
+	// confirmed broken at scan time, so it must still be skipped.
+	env.ResolveShortcut = func(string) (string, error) {
+		return filepath.Join(t.TempDir(), "missing.exe"), nil
+	}
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID,
+		ItemIDs:  []string{result.Items[0].ID},
+		Action:   actionRecycle,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Affected != 0 || len(report.Skipped) != 1 || report.Skipped[0].Reason != reasonUnverified {
+		t.Fatalf("an unknown scan-time item must be skipped: %+v", report)
+	}
+	if calls := modules.RecycleCalls(); len(calls) != 0 {
+		t.Fatalf("an unknown scan-time item must not be recycled: %+v", calls)
+	}
+}
+
+func TestBrokenShortcutsExecuteResolverErrorSkips(t *testing.T) {
+	env := testEnv(t)
+	root := t.TempDir()
+	broken := filepath.Join(root, "broken.lnk")
+	writeShortcut(t, broken)
+	env.ResolveShortcut = func(string) (string, error) {
+		return filepath.Join(t.TempDir(), "missing.exe"), nil
+	}
+	mod := New()
+	result := scanRoots(t, mod, env, maintenance.ScanOptions{Roots: []string{root}})
+	if len(result.Items) != 1 {
+		t.Fatalf("unexpected scan: %+v", result)
+	}
+
+	env.ResolveShortcut = func(string) (string, error) {
+		return "", errors.New("COM 调用失败")
+	}
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID,
+		ItemIDs:  []string{result.Items[0].ID},
+		Action:   actionRecycle,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Affected != 0 || len(report.Skipped) != 1 || report.Skipped[0].Reason != reasonUnverified {
+		t.Fatalf("a resolver error at execute must be skipped: %+v", report)
+	}
+	if calls := modules.RecycleCalls(); len(calls) != 0 {
+		t.Fatalf("an unverified shortcut must not be recycled: %+v", calls)
+	}
+}
+
+func TestBrokenShortcutsPreviewMarksRepairedTarget(t *testing.T) {
+	env := testEnv(t)
+	root := t.TempDir()
+	broken := filepath.Join(root, "broken.lnk")
+	writeShortcut(t, broken)
+	target := filepath.Join(t.TempDir(), "missing.exe")
+	env.ResolveShortcut = func(string) (string, error) { return target, nil }
+	mod := New()
+	result := scanRoots(t, mod, env, maintenance.ScanOptions{Roots: []string{root}})
+	if len(result.Items) != 1 {
+		t.Fatalf("unexpected scan: %+v", result)
+	}
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	preview, err := mod.Preview(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID,
+		ItemIDs:  []string{result.Items[0].ID},
+		Action:   actionRecycle,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(preview, "将把以下") {
+		t.Fatalf("preview must not list a repaired shortcut for recycling: %q", preview)
+	}
+	if !strings.Contains(preview, broken) || !strings.Contains(preview, "已修复") {
+		t.Fatalf("preview must mark the repaired shortcut as skipped: %q", preview)
+	}
+	if calls := modules.RecycleCalls(); len(calls) != 0 {
+		t.Fatalf("preview must not recycle: %+v", calls)
+	}
+}
+
+func TestBrokenShortcutsPreviewMarksUnknownItem(t *testing.T) {
+	env := testEnv(t)
+	root := t.TempDir()
+	unknown := filepath.Join(root, "unknown.lnk")
+	writeShortcut(t, unknown)
+	env.ResolveShortcut = func(string) (string, error) {
+		return "", errors.New("损坏的快捷方式")
+	}
+	mod := New()
+	result := scanRoots(t, mod, env, maintenance.ScanOptions{Roots: []string{root}})
+	if len(result.Items) != 1 {
+		t.Fatalf("unexpected scan: %+v", result)
+	}
+
+	preview, err := mod.Preview(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID,
+		ItemIDs:  []string{result.Items[0].ID},
+		Action:   actionRecycle,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(preview, "将把以下") {
+		t.Fatalf("preview must not list an unknown item for recycling: %q", preview)
+	}
+	if !strings.Contains(preview, unknown) || !strings.Contains(preview, "无法再次确认") {
+		t.Fatalf("preview must mark the unknown item as skipped: %q", preview)
+	}
+}
+
+func TestBrokenShortcutsFailedScanResetsStaleState(t *testing.T) {
+	env := testEnv(t)
+	root := t.TempDir()
+	writeShortcut(t, filepath.Join(root, "broken.lnk"))
+	env.ResolveShortcut = func(string) (string, error) {
+		return filepath.Join(t.TempDir(), "missing.exe"), nil
+	}
+	mod := New()
+	result := scanRoots(t, mod, env, maintenance.ScanOptions{Roots: []string{root}})
+	if len(result.Items) != 1 {
+		t.Fatalf("unexpected scan: %+v", result)
+	}
+	staleID := result.Items[0].ID
+
+	env.ResolveShortcut = nil
+	if _, err := mod.Scan(context.Background(), env, maintenance.ScanOptions{Roots: []string{root}}, nil); err == nil {
+		t.Fatal("scan without a resolver must fail")
+	}
+
+	env.ResolveShortcut = func(string) (string, error) {
+		return filepath.Join(t.TempDir(), "missing.exe"), nil
+	}
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID,
+		ItemIDs:  []string{staleID},
+		Action:   actionRecycle,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Skipped) != 1 || report.Skipped[0].Reason != reasonUnknownItem {
+		t.Fatalf("a failed scan must clear stale IDs: %+v", report)
+	}
+	if calls := modules.RecycleCalls(); len(calls) != 0 {
+		t.Fatalf("stale items must not be recycled: %+v", calls)
 	}
 }
 
