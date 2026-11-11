@@ -2,6 +2,7 @@ package main
 
 import (
 	"trashcleanup/internal/maintenance"
+	"trashcleanup/internal/maintenance/modules/brokenshortcuts"
 	"trashcleanup/internal/maintenance/modules/componentstore"
 	"trashcleanup/internal/maintenance/modules/deliveryoptimization"
 	"trashcleanup/internal/maintenance/modules/emptyfolders"
@@ -31,5 +32,6 @@ func registerMaintenanceModules(env *maintenance.Env) []maintenance.Module {
 		startup.New(),
 		registryresidue.New(),
 		emptyfolders.New(),
+		brokenshortcuts.New(),
 	}
 }
