@@ -41,6 +41,12 @@ const skipReasonLabels: Record<string, string> = {
 const store = useMaintenanceStore();
 const appStore = useAppStore();
 
+// The setting only controls the reminder shown in the confirmation dialog;
+// creating a restore point stays a manual, explicit user action.
+const restorePointPrompt = computed(
+  () => appStore.config?.registryRestorePointPrompt !== false,
+);
+
 const loading = ref(true);
 const scanned = ref(false);
 const selected = ref<Set<string>>(new Set());
@@ -604,6 +610,9 @@ async function confirmExecute() {
           <RouterLink to="/settings" @click="closeConfirm">设置 → 备份与恢复</RouterLink>
         </p>
       </div>
+      <p v-if="restorePointPrompt" class="banner warning">
+        建议先手动创建系统还原点（开始菜单搜索“创建还原点”，或运行 rstrui），再执行注册表修复。应用不会自动创建还原点。
+      </p>
       <p class="banner danger">
         删除注册表项属于高风险操作，可能影响已安装软件或系统组件，且错误删除可能无法撤销。
       </p>

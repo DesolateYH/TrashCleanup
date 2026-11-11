@@ -3,13 +3,21 @@ import { computed, ref, watch } from "vue";
 import { FolderOpen, Plus, ShieldAlert, ShieldCheck, Trash2 } from "lucide-vue-next";
 import { OpenLogFolder } from "../../wailsjs/go/main/App";
 import type { cleaner, config } from "../../wailsjs/go/models";
+import BackupsPanel from "../components/BackupsPanel.vue";
 import { useAppStore } from "../stores/app";
+import { useMaintenanceStore } from "../stores/maintenance";
 
 const store = useAppStore();
+const maintenanceStore = useMaintenanceStore();
 const theme = ref("system");
 const largeThreshold = ref(100);
 const duplicateMin = ref(1);
 const logRetention = ref(7);
+const backupRetention = ref(30);
+const oldInstallerDays = ref(90);
+const fileDeleteMode = ref("recycle");
+const includeMicrosoftTasks = ref(false);
+const registryPrompt = ref(true);
 const exclusionsText = ref("");
 const disabled = ref<Set<string>>(new Set());
 const enabledOverrides = ref<Set<string>>(new Set());
@@ -46,6 +54,11 @@ function syncFromConfig() {
   largeThreshold.value = cfg.largeFileThresholdMB;
   duplicateMin.value = cfg.duplicateMinSizeMB;
   logRetention.value = cfg.logRetentionDays;
+  backupRetention.value = Number(cfg.backupRetentionDays) || 30;
+  oldInstallerDays.value = Number(cfg.oldInstallerDays) || 90;
+  fileDeleteMode.value = cfg.fileDeleteMode === "permanent" ? "permanent" : "recycle";
+  includeMicrosoftTasks.value = cfg.includeMicrosoftTasks === true;
+  registryPrompt.value = cfg.registryRestorePointPrompt !== false;
   exclusionsText.value = (cfg.exclusions ?? []).join("\n");
   disabled.value = new Set(cfg.disabledRules ?? []);
   enabledOverrides.value = new Set(cfg.enabledRules ?? []);
@@ -147,11 +160,18 @@ async function save() {
       largeFileThresholdMB: Number(largeThreshold.value) || 100,
       duplicateMinSizeMB: Number(duplicateMin.value) || 1,
       logRetentionDays: Number(logRetention.value) || 7,
+      backupRetentionDays: Math.max(1, Math.floor(Number(backupRetention.value) || 30)),
+      oldInstallerDays: Math.max(1, Math.floor(Number(oldInstallerDays.value) || 90)),
+      fileDeleteMode: fileDeleteMode.value === "permanent" ? "permanent" : "recycle",
+      includeMicrosoftTasks: includeMicrosoftTasks.value,
+      registryRestorePointPrompt: registryPrompt.value,
     });
     if (!saved) {
       errorMessage.value = "配置尚未加载，无法保存";
       return;
     }
+    // Keep the startup page's session toggle in sync with the saved default.
+    maintenanceStore.startupIncludeMicrosoftTasks = includeMicrosoftTasks.value;
     syncFromConfig();
     message.value = "设置已保存";
   } catch (error) {
@@ -295,6 +315,68 @@ async function elevate() {
       </section>
 
       <section class="settings-section">
+        <h2>备份与恢复</h2>
+        <BackupsPanel />
+        <div class="settings-divider"></div>
+        <h3 class="settings-subtitle">备份与删除策略</h3>
+        <div class="settings-row">
+          <div>
+            <strong>备份保留天数</strong>
+            <p class="muted">维护备份的保留期限（默认 30 天）</p>
+          </div>
+          <label class="field">
+            <input v-model.number="backupRetention" type="number" min="1" />
+            <span>天</span>
+          </label>
+        </div>
+        <div class="settings-row">
+          <div>
+            <strong>旧安装包天数</strong>
+            <p class="muted">只列出修改时间早于该天数的安装包</p>
+          </div>
+          <label class="field">
+            <input v-model.number="oldInstallerDays" type="number" min="1" />
+            <span>天</span>
+          </label>
+        </div>
+        <div class="settings-row">
+          <div>
+            <strong>文件删除模式</strong>
+            <p class="muted">默认移到回收站；永久删除是高级选项，删除后无法恢复</p>
+          </div>
+          <label class="field">
+            <select v-model="fileDeleteMode">
+              <option value="recycle">回收站（推荐）</option>
+              <option value="permanent">永久删除（高级）</option>
+            </select>
+          </label>
+        </div>
+        <p v-if="fileDeleteMode === 'permanent'" class="banner warning">
+          永久删除不会进入回收站。大文件与重复文件页面仍会在每次操作前单独确认。
+        </p>
+        <div class="settings-row">
+          <div>
+            <strong>包含 Microsoft 计划任务</strong>
+            <p class="muted">作为启动项扫描的默认选项；关闭后只扫描用户与第三方任务</p>
+          </div>
+          <label class="select-all">
+            <input v-model="includeMicrosoftTasks" type="checkbox" />
+            {{ includeMicrosoftTasks ? "已包含" : "不包含" }}
+          </label>
+        </div>
+        <div class="settings-row">
+          <div>
+            <strong>注册表修复前提示创建还原点</strong>
+            <p class="muted">作为注册表修复的默认偏好；应用不会自动创建还原点，请在修复前手动创建</p>
+          </div>
+          <label class="select-all">
+            <input v-model="registryPrompt" type="checkbox" />
+            {{ registryPrompt ? "已开启" : "已关闭" }}
+          </label>
+        </div>
+      </section>
+
+      <section class="settings-section">
         <h2>权限与日志</h2>
         <div class="settings-row">
           <div>
@@ -321,3 +403,16 @@ async function elevate() {
     </div>
   </section>
 </template>
+
+<style scoped>
+.settings-divider {
+  border-top: 1px solid var(--border);
+  margin: 18px 0 14px;
+}
+.settings-subtitle {
+  margin: 0 0 2px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+</style>

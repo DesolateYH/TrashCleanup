@@ -22,19 +22,19 @@ const groups = [
     ],
   },
   {
+    title: "系统",
+    items: [
+      { label: "系统维护", to: "/maintenance", icon: Wrench },
+      { label: "启动项", to: "/startup", icon: Rocket },
+      { label: "注册表", to: "/registry", icon: Database },
+    ],
+  },
+  {
     title: "文件",
     items: [
       { label: "文件整理", to: "/file-organizer", icon: FolderCog },
       { label: "大文件", to: "/large-files", icon: FileSearch },
       { label: "重复文件", to: "/duplicates", icon: Copy },
-    ],
-  },
-  {
-    title: "工具",
-    items: [
-      { label: "系统维护", to: "/maintenance", icon: Wrench },
-      { label: "启动项", to: "/startup", icon: Rocket },
-      { label: "注册表", to: "/registry", icon: Database },
     ],
   },
 ];
@@ -59,7 +59,7 @@ async function elevate() {
       <span class="brand-mark"><Trash2 :size="20" /></span>
       <span class="brand-text">
         <strong>TrashCleanup</strong>
-        <small>Windows 垃圾清理</small>
+        <small>Windows 清理与维护</small>
       </span>
     </div>
 

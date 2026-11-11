@@ -35,6 +35,22 @@ interface AppState {
   lastReport: cleaner.CleanReport | null;
 }
 
+// Configs written by older versions do not carry the maintenance fields. The
+// backend normalizes them on load, but keep the settings bindings usable even
+// when a field is missing so the page never shows undefined values.
+function normalizeConfig(input: config.Config): config.Config {
+  return {
+    ...input,
+    backupRetentionDays: Number(input.backupRetentionDays) || 30,
+    oldInstallerDays: Number(input.oldInstallerDays) || 90,
+    fileDeleteMode: input.fileDeleteMode === "permanent" ? "permanent" : "recycle",
+    includeMicrosoftTasks: input.includeMicrosoftTasks === true,
+    registryRestorePointPrompt: input.registryRestorePointPrompt !== false,
+    maintenanceDisabled: input.maintenanceDisabled ?? [],
+    moduleRoots: input.moduleRoots ?? {},
+  } as config.Config;
+}
+
 export const useAppStore = defineStore("app", {
   state: (): AppState => ({
     config: null,
@@ -51,7 +67,7 @@ export const useAppStore = defineStore("app", {
     async init() {
       try {
         this.warning = await GetConfigWarning();
-        this.config = await GetConfig();
+        this.config = normalizeConfig(await GetConfig());
       } catch (error) {
         this.warning = String(error);
         this.config = null;
@@ -77,7 +93,7 @@ export const useAppStore = defineStore("app", {
     async saveConfig(patch: Partial<config.Config>) {
       if (!this.config) return null;
       const next = { ...this.config, ...patch } as config.Config;
-      this.config = await SaveConfig(next);
+      this.config = normalizeConfig(await SaveConfig(next));
       this.rules = await GetRules();
       this.applyTheme();
       return this.config;

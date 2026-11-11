@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
-import { Loader2, ScanLine } from "lucide-vue-next";
+import { Loader2, ScanLine, Wrench } from "lucide-vue-next";
 import type { cleaner } from "../../wailsjs/go/models";
 import CategoryCard from "../components/CategoryCard.vue";
 import CleanReportCard from "../components/CleanReportCard.vue";
@@ -174,6 +174,20 @@ async function confirmClean() {
 
     <CleanReportCard v-if="store.lastReport" :report="store.lastReport" />
 
+    <section class="maintenance-card">
+      <span class="maintenance-icon"><Wrench :size="20" /></span>
+      <div class="maintenance-copy">
+        <h2>系统维护</h2>
+        <p class="muted">
+          系统维护是独立扫描，不包含在上方的垃圾扫描中：Windows.old、组件存储、系统还原点、
+          休眠文件、启动项与注册表残留都在这里处理。
+        </p>
+      </div>
+      <button class="btn ghost" @click="router.push('/maintenance')">
+        <Wrench :size="15" /> 打开系统维护
+      </button>
+    </section>
+
     <div v-if="selected.size" class="action-bar">
       <div>
         <strong>已选 {{ selected.size }} 个分类</strong>
@@ -204,3 +218,51 @@ async function confirmClean() {
     </ConfirmDialog>
   </section>
 </template>
+
+<style scoped>
+.maintenance-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-top: 18px;
+  padding: 18px 20px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.maintenance-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 12px;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+}
+.maintenance-copy {
+  flex: 1;
+}
+.maintenance-copy h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+.maintenance-copy p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.maintenance-card .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+@media (max-width: 720px) {
+  .maintenance-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+</style>

@@ -10,6 +10,7 @@ import {
   ScanMaintenance,
 } from "../../wailsjs/go/main/App";
 import type { maintenance } from "../../wailsjs/go/models";
+import { useAppStore } from "./app";
 
 // maintenance.Progress is only used as a Wails event payload in Go, so the
 // generator does not emit it into wailsjs/go/models. Mirror its JSON shape.
@@ -37,6 +38,10 @@ interface MaintenanceState {
 }
 
 let listening = false;
+// The config's includeMicrosoftTasks field is the persisted default for the
+// startup page. Seed the session state once so the toggle is not overwritten
+// after the user changes it on that page.
+let startupPreferenceSeeded = false;
 
 export const useMaintenanceStore = defineStore("maintenance", {
   state: (): MaintenanceState => ({
@@ -64,6 +69,18 @@ export const useMaintenanceStore = defineStore("maintenance", {
         });
       }
       this.error = "";
+      if (!startupPreferenceSeeded) {
+        const app = useAppStore();
+        // A deep link can mount a maintenance page before App finished loading
+        // the config, so load it here when it is still missing.
+        if (!app.config) {
+          await app.init();
+        }
+        if (app.config) {
+          this.startupIncludeMicrosoftTasks = app.config.includeMicrosoftTasks === true;
+          startupPreferenceSeeded = true;
+        }
+      }
       try {
         this.modules = (await GetMaintenanceModules()) ?? [];
       } catch (error) {
@@ -167,6 +184,13 @@ export const useMaintenanceStore = defineStore("maintenance", {
       try {
         const report = await RestoreBackup(id);
         this.lastReport = report;
+        // Keep the panel in sync. A failed list refresh must not turn a
+        // successful restore into an error, so it is reported separately.
+        try {
+          this.backups = (await ListBackups()) ?? [];
+        } catch (error) {
+          this.error = String(error);
+        }
         return report;
       } catch (error) {
         this.error = String(error);
