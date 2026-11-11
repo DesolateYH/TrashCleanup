@@ -255,6 +255,7 @@ type Report struct {
     Action         string        `json:"action"`
     FreedBytes     int64         `json:"freedBytes"`
     Affected       int64         `json:"affected"`
+    Warnings       []string      `json:"warnings"`
     Skipped        []SkippedItem `json:"skipped"`
     Errors         []string      `json:"errors"`
     BackupID       string        `json:"backupId"`
@@ -275,6 +276,11 @@ type Progress struct {
     Indeterminate bool  `json:"indeterminate"` // DISM 等无法精确进度的命令
 }
 ```
+
+实现差异（2026-11-12 集成）：
+
+- `Report` 增加了 `Warnings []string`，用于记录“命令成功但结果需要提示”的情况（例如休眠文件已关闭命令执行完成但 `hiberfil.sys` 仍在、文件整理跳过了某些目录）。它不替代 `Errors`：`Errors` 表示失败，`Warnings` 表示非致命提示。
+- 后端已填充并聚合该字段，但 `SystemMaintenanceView` 目前只渲染 `ModuleResult.Warnings`（模块卡片内）和 `ScanResult` 的模块级结果，**尚未渲染 `Report.Warnings`**。这是已知的 UI 后续项，不影响执行结果与日志；修复方式是在执行结果卡片中按 `lastReport.warnings` 追加提示列表。
 
 ### 4.4 模块接口
 
@@ -555,6 +561,21 @@ backups/
   - 恢复前在确认框展示将要恢复的目标；任何一项校验失败则拒绝恢复该项。
 - 恢复也是写操作，必须二次确认并写日志。
 - 系统命令类模块无法备份（Windows.old、休眠文件、还原点、WinSxS），确认框必须明示“不可恢复”。
+
+备份存储接口（实现）：
+
+```go
+type BackupStore interface {
+    Create(moduleID, description string, files map[string][]byte, items []ManifestItem) (Backup, error)
+    List() ([]Backup, error)
+    Load(id string) (Backup, Manifest, error)
+    LoadFile(backupID, name string) ([]byte, error)
+    Remove(id string) error
+    Prune(now time.Time, retentionDays int) error
+}
+```
+
+`Remove(id string) error` 为设置页“删除备份”提供支持：只允许删除备份根目录内、ID 合法的备份；删除前校验目录边界，拒绝路径穿越。备份保留仍由 `Prune` 按 `BackupRetentionDays` 处理。
 
 ## 7. 安全设计
 
