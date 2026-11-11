@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { RouterLink } from "vue-router";
 import { CheckCircle2, Loader2, ScanLine, ShieldAlert, Zap } from "lucide-vue-next";
 import type { maintenance } from "../../wailsjs/go/models";
 import ConfirmDialog from "../components/ConfirmDialog.vue";
@@ -10,6 +11,11 @@ import { formatBytes, formatCount, formatDuration } from "../lib/format";
 
 const store = useMaintenanceStore();
 const appStore = useAppStore();
+
+// The startup module has its own page with item-level acknowledgement for the
+// irreversible delete action. Keep it out of the generic batch UI, whose
+// module-level confirmation cannot truthfully promise a recoverable backup.
+const hiddenModuleIds = new Set(["startup.items"]);
 
 const groupOrder = ["system", "startup", "registry", "files"];
 const groupLabels: Record<string, string> = {
@@ -39,16 +45,19 @@ const confirmError = ref("");
 // can never overwrite or close a newer confirmation dialog.
 let previewToken = 0;
 
+const visibleModules = computed(() =>
+  store.modules.filter((module) => !hiddenModuleIds.has(module.id)),
+);
 const groupedModules = computed(() => {
   const groups = groupOrder.map((id) => ({
     id,
     label: groupLabels[id] ?? id,
-    modules: store.modules.filter((module) => module.group === id),
+    modules: visibleModules.value.filter((module) => module.group === id),
   }));
   // Never hide a module because its group is newer than this page knows
   // about; show unknown groups in an explicit fallback bucket instead.
   const knownGroups = new Set(groupOrder);
-  const otherModules = store.modules.filter((module) => !knownGroups.has(module.group));
+  const otherModules = visibleModules.value.filter((module) => !knownGroups.has(module.group));
   if (otherModules.length) {
     groups.push({ id: "other", label: "其他", modules: otherModules });
   }
@@ -163,7 +172,7 @@ function quickScan() {
 
 async function confirmAllScan() {
   showAllScanConfirm.value = false;
-  await runScan(store.modules.map((module) => module.id));
+  await runScan(visibleModules.value.map((module) => module.id));
 }
 
 async function cancel() {
@@ -292,13 +301,13 @@ function skipReason(reason: string) {
     <header class="page-head">
       <div>
         <h1>系统维护</h1>
-        <p class="muted">独立扫描系统、启动项、注册表与文件整理模块，执行前会显示后端预览</p>
+        <p class="muted">独立扫描系统、注册表与文件整理模块，执行前会显示后端预览</p>
       </div>
       <div class="head-actions">
         <button
           v-if="!busy"
           class="btn primary"
-          :disabled="!store.modules.length"
+          :disabled="!visibleModules.length"
           @click="quickScan"
         >
           <Zap :size="16" /> 快速扫描
@@ -306,7 +315,7 @@ function skipReason(reason: string) {
         <button
           v-if="!busy"
           class="btn ghost"
-          :disabled="!store.modules.length"
+          :disabled="!visibleModules.length"
           @click="showAllScanConfirm = true"
         >
           <ScanLine :size="16" /> 全部扫描
@@ -322,6 +331,13 @@ function skipReason(reason: string) {
     <div v-if="!appStore.admin" class="banner warning">
       当前以普通权限运行，需要管理员的模块无法执行。
       <button class="btn small ghost" @click="elevate">以管理员身份重启</button>
+    </div>
+    <div class="banner">
+      <p>
+        启动项请在
+        <RouterLink to="/startup">「启动项」页面</RouterLink>
+        管理；本页不显示启动项模块，避免通用批量操作误删启动项备份。
+      </p>
     </div>
     <div v-if="store.lastScan?.canceled" class="banner warning">
       扫描已取消，结果可能不完整。
@@ -353,7 +369,7 @@ function skipReason(reason: string) {
     </div>
 
     <div v-if="loading" class="empty-state">正在加载维护模块...</div>
-    <div v-else-if="!store.modules.length" class="empty-state">当前版本没有可用的维护模块。</div>
+    <div v-else-if="!visibleModules.length" class="empty-state">当前版本没有可用的维护模块。</div>
 
     <div v-else class="maintenance-groups">
       <section v-for="group in groupedModules" :key="group.id">

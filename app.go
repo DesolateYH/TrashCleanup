@@ -248,6 +248,11 @@ func (a *App) SaveConfig(cfg config.Config) (config.Config, error) {
 		return cfg, err
 	}
 	a.cfg = cfg
+	// The maintenance Env copies exclusions at startup; keep it in sync so a
+	// new exclusion applies to the next maintenance scan without a restart.
+	if a.maintenanceEnv != nil {
+		a.maintenanceEnv.Exclusions = append([]string{}, cfg.Exclusions...)
+	}
 	if a.logger != nil {
 		a.logger.SetRetentionDays(cfg.LogRetentionDays)
 	}

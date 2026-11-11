@@ -68,6 +68,7 @@ const previewText = ref("");
 const acknowledged = ref(false);
 const confirmError = ref("");
 const resultMessage = ref("");
+const resultIsError = ref(false);
 
 // Every preview request gets a token so a late response can never open a stale
 // confirmation dialog for a different row.
@@ -77,6 +78,13 @@ const result = computed<maintenance.ModuleResult | null>(
   () => store.results[MODULE_ID] ?? null,
 );
 const items = computed(() => result.value?.items ?? []);
+// Show the backend's error text for this page's own report; lastReport is
+// shared with the maintenance page, so ignore reports from other modules.
+const reportErrors = computed(() => {
+  const report = store.lastReport;
+  if (!report || report.moduleId !== MODULE_ID) return [];
+  return report.errors ?? [];
+});
 const filteredItems = computed(() => items.value.filter((item) => matchesFilter(item, filter.value)));
 const busy = computed(() => store.scanning || previewing.value || executing.value);
 const progressText = computed(() => {
@@ -176,7 +184,7 @@ function presenceOf(item: maintenance.Item) {
 }
 
 function presenceTitle(item: maintenance.Item) {
-  if (item.state === "unknown") return "状态未知，无法判断目标是否仍存在";
+  if (item.state === "unknown") return "状态未知，无法判断该条目是否仍存在";
   if (sourceOf(item) === "task") return "计划任务仍存在于系统中，禁用只会改变任务状态";
   if (item.state === "disabled" && item.meta?.backupId) {
     return "由 TrashCleanup 禁用后，原始 Run 值或快捷方式已从系统中移除";
@@ -268,7 +276,10 @@ function closeMenu() {
 async function runScan(clearMessage = true) {
   if (store.scanning || previewing.value || executing.value) return;
   closeMenu();
-  if (clearMessage) resultMessage.value = "";
+  if (clearMessage) {
+    resultMessage.value = "";
+    resultIsError.value = false;
+  }
   await store.scanStartup(includeMicrosoftTasks.value);
   scanned.value = store.lastScan !== null;
 }
@@ -310,6 +321,7 @@ async function requestAction(item: maintenance.Item, action: StartupAction) {
   confirmError.value = "";
   acknowledged.value = false;
   resultMessage.value = "";
+  resultIsError.value = false;
   try {
     const text = await store.preview({
       moduleId: MODULE_ID,
@@ -369,10 +381,17 @@ async function confirmExecute() {
     acknowledged.value = false;
     if (report.affected > 0) {
       resultMessage.value = `已${label}“${item.name}”。`;
+      resultIsError.value = false;
+    } else if ((report.errors ?? []).length) {
+      // A failed action must not look like a no-op; the error banner below
+      // also renders the backend's error text.
+      resultMessage.value = `“${item.name}”${label}失败。`;
+      resultIsError.value = true;
     } else {
       const skipped = report.skipped?.[0];
       const reason = skipped ? `（${skipReason(skipped.reason)}）` : "";
       resultMessage.value = `“${item.name}”未发生变化${reason}。`;
+      resultIsError.value = false;
     }
     succeeded = true;
   } catch {
@@ -433,9 +452,19 @@ async function elevate() {
     </div>
 
     <div v-if="store.error" class="banner danger">{{ store.error }}</div>
-    <div v-if="resultMessage" class="banner success">
-      <CheckCircle2 :size="16" />
-      <span>{{ resultMessage }}</span>
+    <div
+      v-if="resultMessage"
+      class="banner"
+      :class="resultIsError || reportErrors.length ? 'danger' : 'success'"
+    >
+      <ShieldAlert v-if="resultIsError || reportErrors.length" :size="16" />
+      <CheckCircle2 v-else :size="16" />
+      <div class="result-body">
+        <span>{{ resultMessage }}</span>
+        <span v-if="reportErrors.length" class="tiny">
+          {{ reportErrors.join("；") }}
+        </span>
+      </div>
     </div>
     <div v-if="store.lastScan?.canceled" class="banner warning">
       扫描已取消，结果可能不完整。
@@ -530,8 +559,8 @@ async function elevate() {
             <th>命令 / 目标</th>
             <th>来源</th>
             <th>范围</th>
-            <th title="根据扫描与备份状态判断启动项是否仍存在；不检测可执行文件路径">
-              目标是否存在
+            <th title="根据启动项与备份记录判断该条目是否仍存在于 Windows 中；不检测可执行文件目标是否存在">
+              条目是否存在
             </th>
             <th>状态</th>
             <th>操作</th>
@@ -711,6 +740,12 @@ async function elevate() {
   background: var(--primary-soft);
   border-color: var(--primary);
   color: var(--primary-strong);
+}
+.result-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 .startup-toolbar {
   align-items: center;

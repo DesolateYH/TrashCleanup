@@ -419,6 +419,42 @@ func TestAppInitMaintenanceWiresServiceAndBackups(t *testing.T) {
 	}
 }
 
+// TestAppSaveConfigUpdatesMaintenanceExclusions pins the link between saved
+// configuration and the maintenance Env. The Env copies exclusions when it is
+// built, so SaveConfig must refresh them or the next maintenance scan would
+// keep using stale exclusions.
+func TestAppSaveConfigUpdatesMaintenanceExclusions(t *testing.T) {
+	// config.Save writes under os.UserConfigDir (AppData on Windows); redirect
+	// it to a temporary directory so the test never touches real user config.
+	t.Setenv("AppData", t.TempDir())
+	app := newMaintenanceTestApp(t)
+	app.initMaintenance(t.TempDir(), false)
+	if app.maintenanceEnv == nil {
+		t.Fatal("maintenance Env must be initialized")
+	}
+	app.maintenanceEnv.Exclusions = []string{`C:\Old\keep`}
+
+	cfg := config.Default()
+	cfg.Exclusions = []string{`C:\Temp\keep`}
+	if _, err := app.SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(app.cfg.Exclusions) != 1 || app.cfg.Exclusions[0] != `C:\Temp\keep` {
+		t.Fatalf("saved config exclusions = %v", app.cfg.Exclusions)
+	}
+	if len(app.maintenanceEnv.Exclusions) != 1 || app.maintenanceEnv.Exclusions[0] != `C:\Temp\keep` {
+		t.Fatalf("maintenance env exclusions = %v, want the saved exclusion", app.maintenanceEnv.Exclusions)
+	}
+
+	// The Env must hold a copy: later caller mutations cannot change what the
+	// next maintenance scan sees.
+	cfg.Exclusions[0] = `C:\Changed\keep`
+	if app.maintenanceEnv.Exclusions[0] != `C:\Temp\keep` {
+		t.Fatalf("maintenance env aliases the saved slice: %v", app.maintenanceEnv.Exclusions)
+	}
+}
+
 func TestAppDeleteBackupDelegatesToService(t *testing.T) {
 	app := newMaintenanceTestApp(t)
 	app.initMaintenance(t.TempDir(), true)

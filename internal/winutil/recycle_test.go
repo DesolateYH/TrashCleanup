@@ -4,8 +4,10 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf16"
+	"unsafe"
 )
 
 var errRecycleTestFailure = errors.New("boom")
@@ -128,6 +130,60 @@ func TestRecycleGateRejectsPermanentDelete(t *testing.T) {
 		if err := recycleGate(flags); err == nil {
 			t.Errorf("flags 0x%x must be rejected: the item would be permanently deleted", flags)
 		}
+	}
+}
+
+// TestRecycleSinkPreDeleteItemReadsFlags pins the COM argument order: COM
+// passes (this, pifop, flags, item), so the recycle gate must read the flags
+// argument rather than the IFileOperation pointer.
+func TestRecycleSinkPreDeleteItemReadsFlags(t *testing.T) {
+	var fileOperation byte
+	pifop := unsafe.Pointer(&fileOperation)
+
+	allowed := &recycleProgressSink{vtbl: &recycleSinkVtable, refs: 1}
+	if hr := recycleSinkPreDeleteItem(unsafe.Pointer(allowed), pifop, uintptr(tsfDeleteRecycleIfPossible), nil); hr != 0 {
+		t.Fatalf("recyclable item returned 0x%X, want S_OK", hr)
+	}
+	if atomic.LoadInt32(&allowed.preDeleteCalled) == 0 || atomic.LoadInt32(&allowed.recycleAllowed) == 0 {
+		t.Fatalf("recyclable item was not allowed: %+v", allowed)
+	}
+
+	denied := &recycleProgressSink{vtbl: &recycleSinkVtable, refs: 1}
+	if hr := recycleSinkPreDeleteItem(unsafe.Pointer(denied), pifop, 0, nil); hr != uintptr(hresultEAbort) {
+		t.Fatalf("permanent delete returned 0x%X, want E_ABORT", hr)
+	}
+	if atomic.LoadInt32(&denied.preDeleteCalled) == 0 {
+		t.Fatal("pre-delete callback did not run")
+	}
+	if atomic.LoadInt32(&denied.recycleAllowed) != 0 {
+		t.Fatal("permanent delete must not be allowed")
+	}
+}
+
+// TestRecycleSinkPostDeleteItemStoresDeleteHR pins the PostDeleteItem argument
+// order: COM passes (this, pifop, flags, item, hrDelete, newlyCreated), so the
+// HRESULT must come from the fifth argument.
+func TestRecycleSinkPostDeleteItemStoresDeleteHR(t *testing.T) {
+	var fileOperation, item, newlyCreated byte
+	deleteHR := uintptr(0x80070005)
+
+	sink := &recycleProgressSink{vtbl: &recycleSinkVtable, refs: 1}
+	hr := recycleSinkPostDeleteItem(
+		unsafe.Pointer(sink),
+		unsafe.Pointer(&fileOperation),
+		0,
+		unsafe.Pointer(&item),
+		deleteHR,
+		unsafe.Pointer(&newlyCreated),
+	)
+	if hr != 0 {
+		t.Fatalf("PostDeleteItem returned 0x%X, want S_OK", hr)
+	}
+	if atomic.LoadInt32(&sink.postDeleteCalled) == 0 {
+		t.Fatal("post-delete callback did not run")
+	}
+	if got := atomic.LoadInt32(&sink.deleteHR); uint32(got) != uint32(deleteHR) {
+		t.Fatalf("deleteHR = 0x%08X, want 0x%08X", uint32(got), uint32(deleteHR))
 	}
 }
 

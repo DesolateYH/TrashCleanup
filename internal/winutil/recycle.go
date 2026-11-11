@@ -404,7 +404,11 @@ func recycleSinkRelease(this unsafe.Pointer) uintptr {
 // depend on. Extra native arguments are ignored.
 func recycleSinkOK(this unsafe.Pointer) uintptr { return 0 }
 
-func recycleSinkPreDeleteItem(this unsafe.Pointer, flags uintptr, _ unsafe.Pointer) uintptr {
+// recycleSinkPreDeleteItem implements IFileOperationProgressSink::PreDeleteItem.
+// COM prepends the interface pointer, so the native signature is
+// (this, pifop, flags, item); the flags must come from the third argument, not
+// from the IFileOperation pointer.
+func recycleSinkPreDeleteItem(this unsafe.Pointer, _ unsafe.Pointer, flags uintptr, _ unsafe.Pointer) uintptr {
 	sink := (*recycleProgressSink)(this)
 	atomic.StoreInt32(&sink.preDeleteCalled, 1)
 	if err := recycleGate(uint32(flags)); err != nil {
@@ -414,7 +418,11 @@ func recycleSinkPreDeleteItem(this unsafe.Pointer, flags uintptr, _ unsafe.Point
 	return 0
 }
 
-func recycleSinkPostDeleteItem(this unsafe.Pointer, _flags uintptr, _item unsafe.Pointer, deleteHR uintptr, _created unsafe.Pointer) uintptr {
+// recycleSinkPostDeleteItem implements IFileOperationProgressSink::PostDeleteItem.
+// COM prepends the interface pointer, so the native signature is
+// (this, pifop, flags, item, hrDelete, newlyCreated); the HRESULT is the fifth
+// argument.
+func recycleSinkPostDeleteItem(this unsafe.Pointer, _ unsafe.Pointer, _flags uintptr, _item unsafe.Pointer, deleteHR uintptr, _created unsafe.Pointer) uintptr {
 	sink := (*recycleProgressSink)(this)
 	atomic.StoreInt32(&sink.postDeleteCalled, 1)
 	atomic.StoreInt32(&sink.deleteHR, int32(deleteHR))
