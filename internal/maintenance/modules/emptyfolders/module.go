@@ -43,16 +43,19 @@ const (
 	reasonReparsePoint  = "reparse_point"
 	reasonNotEmpty      = "not_empty"
 	reasonReadFailed    = "read_failed"
+	reasonExcluded      = "excluded"
+	reasonProtected     = "protected_path"
 	reasonRecycleFailed = "recycle_failed"
 )
 
 // module implements maintenance.Module for empty folders. It remembers the
-// directories reported by its most recent scan so execution can map the
-// opaque item IDs back to paths; the service already limits requests to the
-// current scan session.
+// directories, exclusions and scan roots reported by its most recent scan so
+// execution can map the opaque item IDs back to paths and re-apply the same
+// safeguards. The service already limits requests to the current scan session.
 type module struct {
-	mu      sync.Mutex
-	scanned map[string]string
+	mu         sync.Mutex
+	scanned    map[string]string
+	exclusions []string
 }
 
 // New returns the empty folder maintenance module.
@@ -92,10 +95,18 @@ func (m *module) Scan(ctx context.Context, env *maintenance.Env, opts maintenanc
 	if env == nil {
 		return result, errors.New("空文件夹: Env 不能为空")
 	}
+	m.reset()
 
-	roots := resolveRoots(env, opts.Roots)
+	roots, rootWarnings, explicitRoots := resolveRoots(env, opts.Roots)
+	for _, warning := range rootWarnings {
+		addWarning(&result, warning)
+	}
 	if len(roots) == 0 {
-		result.UnavailableReason = "无法定位用户目录"
+		if explicitRoots {
+			result.UnavailableReason = "没有有效的扫描根目录"
+		} else {
+			result.UnavailableReason = "无法定位用户目录"
+		}
 		return result, nil
 	}
 	result.Available = true
@@ -103,24 +114,38 @@ func (m *module) Scan(ctx context.Context, env *maintenance.Env, opts maintenanc
 	exclusions := append([]string{}, opts.Exclusions...)
 	exclusions = append(exclusions, env.Exclusions...)
 
+	// Suppress every resolved root, not just the root of the current walk:
+	// with nested roots such as {C:\a, C:\a\b} the inner root must not be
+	// offered for recycling by the outer walk.
+	rootPaths := make(map[string]bool, len(roots))
+	rootIDs := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		rootPaths[strings.ToLower(filepath.Clean(root))] = true
+		rootIDs[itemID(root)] = true
+	}
+
 	scanned := make(map[string]string)
 	defer func() {
 		m.mu.Lock()
 		m.scanned = scanned
+		m.exclusions = append([]string{}, exclusions...)
 		m.mu.Unlock()
 	}()
 	for _, root := range roots {
 		if ctx.Err() != nil {
 			return result, ctx.Err()
 		}
-		if err := walkRoot(ctx, env, root, exclusions, &result, func(item maintenance.Item) {
+		if err := walkRoot(ctx, env, root, rootPaths, rootIDs, exclusions, &result, func(item maintenance.Item) {
+			if rootIDs[item.ID] {
+				return
+			}
 			if _, exists := scanned[item.ID]; exists {
 				return
 			}
 			result.Items = append(result.Items, item)
 			result.ItemCount++
 			scanned[item.ID] = item.Path
-			emitProgress(progress, item)
+			emitProgress(progress, item, result.ItemCount)
 		}); err != nil {
 			return result, err
 		}
@@ -156,6 +181,7 @@ func (m *module) Execute(ctx context.Context, env *maintenance.Env, req maintena
 	for _, id := range unknown {
 		report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: id, Reason: reasonUnknownItem})
 	}
+	exclusions := m.executeExclusions(env)
 
 	for _, target := range selected {
 		if ctx.Err() != nil {
@@ -163,7 +189,7 @@ func (m *module) Execute(ctx context.Context, env *maintenance.Env, req maintena
 			break
 		}
 
-		if reason := checkEmpty(target.path); reason != "" {
+		if reason := checkEmpty(env, exclusions, target.path); reason != "" {
 			report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: target.id, Reason: reason})
 			logResult(env, target.path, "skipped", reason)
 			if reason != reasonAlreadyGone {
@@ -265,6 +291,28 @@ func (m *module) forget(id string) {
 	delete(m.scanned, id)
 }
 
+// reset clears the previous scan state so a failed or empty scan cannot leave
+// stale IDs executable.
+func (m *module) reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.scanned = map[string]string{}
+	m.exclusions = nil
+}
+
+// executeExclusions combines the exclusions used by the scan with the current
+// Env exclusions so a directory excluded before or after the scan is never
+// recycled.
+func (m *module) executeExclusions(env *maintenance.Env) []string {
+	m.mu.Lock()
+	stored := append([]string{}, m.exclusions...)
+	m.mu.Unlock()
+	if env != nil {
+		stored = append(stored, env.Exclusions...)
+	}
+	return stored
+}
+
 // validateRequest checks the module, action and options shared by Execute and
 // Preview.
 func validateRequest(env *maintenance.Env, req maintenance.ExecuteRequest) error {
@@ -283,44 +331,94 @@ func validateRequest(env *maintenance.Env, req maintenance.ExecuteRequest) error
 	return nil
 }
 
-// resolveRoots returns the cleaned, de-duplicated scan roots. An empty request
+// resolveRoots validates and de-duplicates the scan roots. An empty request
 // falls back to the user's standard folders; AppData is not part of that set.
-func resolveRoots(env *maintenance.Env, roots []string) []string {
-	cleaned := make([]string, 0, len(roots))
-	seen := make(map[string]bool, len(roots))
-	add := func(path string) {
-		path = strings.TrimSpace(path)
+// Invalid explicit roots are returned as warnings instead of silently falling
+// back to defaults.
+func resolveRoots(env *maintenance.Env, requested []string) (resolved []string, warnings []string, explicit bool) {
+	seen := make(map[string]bool, len(requested))
+	add := func(raw string) {
+		path, err := normalizeRoot(raw)
+		if err != nil {
+			warnings = append(warnings, err.Error())
+			return
+		}
 		if path == "" {
 			return
 		}
-		path = filepath.Clean(path)
 		key := strings.ToLower(path)
 		if seen[key] {
 			return
 		}
 		seen[key] = true
-		cleaned = append(cleaned, path)
+		resolved = append(resolved, path)
 	}
 
-	for _, root := range roots {
+	for _, root := range requested {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		explicit = true
 		add(root)
 	}
-	if len(cleaned) > 0 {
-		return cleaned
+	if explicit {
+		return resolved, warnings, true
 	}
 
 	if strings.TrimSpace(env.Paths.UserProfile) == "" {
-		return nil
+		return nil, warnings, false
 	}
 	for _, name := range defaultFolders {
 		add(filepath.Join(env.Paths.UserProfile, name))
 	}
-	return cleaned
+	return resolved, warnings, false
 }
 
-// walkRoot scans one root for empty leaf directories. The root itself is never
-// reported because selecting a user folder must not offer to recycle it.
-func walkRoot(ctx context.Context, env *maintenance.Env, root string, exclusions []string, result *maintenance.ModuleResult, add func(maintenance.Item)) error {
+// normalizeRoot rejects relative paths, drive roots and roots whose path or
+// ancestors are reparse points, then returns the cleaned absolute path used for
+// walking. Item IDs are canonicalized separately so short-name and long-name
+// spellings of the same directory produce the same ID.
+func normalizeRoot(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if !filepath.IsAbs(trimmed) {
+		return "", fmt.Errorf("扫描根目录 %q 必须是绝对路径，已跳过", raw)
+	}
+	cleaned := filepath.Clean(trimmed)
+	if isVolumeRoot(cleaned) {
+		return "", fmt.Errorf("扫描根目录 %q 是驱动器根目录，已拒绝", raw)
+	}
+	if _, err := safety.CanonicalPath(cleaned); err != nil {
+		return "", fmt.Errorf("扫描根目录 %q 无效: %w", raw, err)
+	}
+	reparse, err := safety.HasReparseComponent(cleaned)
+	if err != nil {
+		return "", fmt.Errorf("检查扫描根目录 %q 的重解析点属性失败: %w", raw, err)
+	}
+	if reparse {
+		return "", fmt.Errorf("扫描根目录 %q 或其上级目录是重解析点，已跳过", raw)
+	}
+	return cleaned, nil
+}
+
+// isVolumeRoot reports whether path is a drive or UNC share root. Such roots
+// are never valid scan targets.
+func isVolumeRoot(path string) bool {
+	volume := filepath.VolumeName(path)
+	if volume == "" {
+		return false
+	}
+	cleaned := filepath.Clean(path)
+	root := filepath.Clean(volume + string(filepath.Separator))
+	return strings.EqualFold(cleaned, root) || strings.EqualFold(cleaned, filepath.Clean(volume))
+}
+
+// walkRoot scans one root for empty leaf directories. The root itself and any
+// nested resolved root are never reported because selecting a scan root must
+// not offer to recycle it.
+func walkRoot(ctx context.Context, env *maintenance.Env, root string, rootPaths, rootIDs map[string]bool, exclusions []string, result *maintenance.ModuleResult, add func(maintenance.Item)) error {
 	info, err := os.Lstat(root)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -334,13 +432,13 @@ func walkRoot(ctx context.Context, env *maintenance.Env, root string, exclusions
 		addWarning(result, fmt.Sprintf("扫描根路径 %q 不是目录，已跳过", root))
 		return nil
 	}
-	reparse, err := safety.IsReparsePoint(root)
+	reparse, err := safety.HasReparseComponent(root)
 	if err != nil {
 		addWarning(result, fmt.Sprintf("检查 %q 的重解析点属性失败: %v", root, err))
 		return nil
 	}
 	if reparse {
-		addWarning(result, fmt.Sprintf("扫描根目录 %q 是重解析点，已跳过", root))
+		addWarning(result, fmt.Sprintf("扫描根目录 %q 或其上级目录是重解析点，已跳过", root))
 		return nil
 	}
 	if safety.IsExcluded(exclusions, root) {
@@ -374,6 +472,9 @@ func walkRoot(ctx context.Context, env *maintenance.Env, root string, exclusions
 		}
 		if !d.IsDir() {
 			return nil
+		}
+		if rootPaths[strings.ToLower(filepath.Clean(path))] {
+			return filepath.SkipDir
 		}
 
 		reparse, err := safety.IsReparsePoint(path)
@@ -411,8 +512,16 @@ func walkRoot(ctx context.Context, env *maintenance.Env, root string, exclusions
 }
 
 // checkEmpty verifies a selected directory is still an empty, non-reparse
-// directory. It returns an empty reason when the directory may be recycled.
-func checkEmpty(path string) string {
+// directory below a non-reparse ancestry, and that it is still covered by the
+// scan's exclusions/policy. It returns an empty reason when the directory may
+// be recycled.
+func checkEmpty(env *maintenance.Env, exclusions []string, path string) string {
+	if safety.IsExcluded(exclusions, path) {
+		return reasonExcluded
+	}
+	if env != nil && env.Policy != nil && env.Policy.IsSystemPath(path) {
+		return reasonProtected
+	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -423,7 +532,9 @@ func checkEmpty(path string) string {
 	if !info.IsDir() {
 		return reasonNotDirectory
 	}
-	reparse, err := safety.IsReparsePoint(path)
+	// HasReparseComponent also detects an ancestor replaced by a junction or
+	// mount point between scan and execute, not just a redirected leaf.
+	reparse, err := safety.HasReparseComponent(path)
 	if err != nil {
 		return reasonReadFailed
 	}
@@ -452,6 +563,10 @@ func reasonText(reason string) string {
 		return "目录已不再为空"
 	case reasonReadFailed:
 		return "无法读取目录内容"
+	case reasonExcluded:
+		return "目录被排除项覆盖"
+	case reasonProtected:
+		return "目录位于受保护的系统位置"
 	default:
 		return reason
 	}
@@ -471,8 +586,15 @@ func makeItem(path string) maintenance.Item {
 	}
 }
 
+// itemID canonicalizes the path so short-name and long-name spellings of the
+// same directory produce the same stable ID. The lexical path is kept for
+// scanning and recycling so callers see the path they selected.
 func itemID(path string) string {
-	return maintenance.StableID(moduleID, "dir", strings.ToLower(filepath.Clean(path)))
+	idPath := path
+	if canonical, err := safety.CanonicalPath(path); err == nil {
+		idPath = canonical
+	}
+	return maintenance.StableID(moduleID, "dir", strings.ToLower(filepath.Clean(idPath)))
 }
 
 func addWarning(result *maintenance.ModuleResult, warning string) {
@@ -485,12 +607,13 @@ func logResult(env *maintenance.Env, path, result, reason string) {
 	}
 }
 
-func emitProgress(progress func(maintenance.Progress), item maintenance.Item) {
+func emitProgress(progress func(maintenance.Progress), item maintenance.Item, count int64) {
 	if progress == nil {
 		return
 	}
 	progress(maintenance.Progress{
-		CurrentItem: item.Name,
-		Message:     item.Path,
+		ScannedItems: count,
+		CurrentItem:  item.Name,
+		Message:      item.Path,
 	})
 }
