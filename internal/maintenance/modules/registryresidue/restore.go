@@ -116,7 +116,7 @@ func restoreManifestItem(ctx context.Context, env *maintenance.Env, backup maint
 	if err != nil {
 		return fmt.Errorf("读取备份数据失败: %w", err)
 	}
-	if item.SHA256 != "" && maintenance.HashBytes(data) != item.SHA256 {
+	if maintenance.HashBytes(data) != item.SHA256 {
 		return errors.New("备份数据校验失败")
 	}
 
@@ -129,7 +129,10 @@ func restoreManifestItem(ctx context.Context, env *maintenance.Env, backup maint
 		if !keyBackupMatches(record, item) {
 			return errors.New("备份记录与清单不一致")
 		}
-		return restoreKeyRecord(ctx, env, record, 0)
+		if err := validateKeyRecordTree(record, "", 0); err != nil {
+			return err
+		}
+		return writeKeyRecord(ctx, env, record, 0)
 	case manifestKindValue:
 		var record valueBackup
 		if err := json.Unmarshal(data, &record); err != nil {
@@ -138,7 +141,10 @@ func restoreManifestItem(ctx context.Context, env *maintenance.Env, backup maint
 		if !valueBackupMatches(record, item) {
 			return errors.New("备份记录与清单不一致")
 		}
-		return restoreValueRecord(ctx, env, record)
+		if err := validateValueRecord(record); err != nil {
+			return err
+		}
+		return writeValueRecord(ctx, env, record)
 	default:
 		return fmt.Errorf("不支持的备份条目类型 %q", item.Kind)
 	}
@@ -159,10 +165,11 @@ func valueBackupMatches(record valueBackup, item maintenance.ManifestItem) bool 
 		strings.EqualFold(record.Name, item.Value)
 }
 
-func restoreKeyRecord(ctx context.Context, env *maintenance.Env, record keyBackup, depth int) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
+// validateKeyRecordTree checks the full recursive payload before the first
+// registry write. Child keys must be exactly one segment below their parent,
+// every key must remain under an allowed root, and every value type must be
+// restorable.
+func validateKeyRecordTree(record keyBackup, parentKey string, depth int) error {
 	if depth > maxKeyDepth {
 		return fmt.Errorf("注册表键层级超过 %d", maxKeyDepth)
 	}
@@ -173,32 +180,61 @@ func restoreKeyRecord(ctx context.Context, env *maintenance.Env, record keyBacku
 	if !allowedRestoreTarget(hive, record.View, record.Key) {
 		return errors.New("目标不在允许的 Uninstall / App Paths 范围内")
 	}
-	if err := env.Registry.CreateKey(hive, record.View, record.Key); err != nil {
-		return fmt.Errorf("创建注册表键失败: %w", err)
+	if parentKey != "" {
+		parentNorm := normalizeRegistryKey(parentKey)
+		childNorm := normalizeRegistryKey(record.Key)
+		prefix := parentNorm + `\`
+		if !strings.HasPrefix(childNorm, prefix) {
+			return errors.New("子键不是父键的后代")
+		}
+		segment := childNorm[len(prefix):]
+		if segment == "" || strings.Contains(segment, `\`) {
+			return errors.New("子键必须直接位于父键之下")
+		}
 	}
 	for _, value := range record.Values {
 		if !isWritableValueType(value.Type) {
 			return fmt.Errorf("不支持的注册表值类型 %d", value.Type)
-		}
-		if err := setRegValue(env.Registry, hive, record.View, record.Key, value.regValue()); err != nil {
-			return fmt.Errorf("写回注册表值失败: %w", err)
 		}
 	}
 	for _, subkey := range record.SubKeys {
 		if !strings.EqualFold(subkey.Hive, record.Hive) || subkey.View != record.View {
 			return errors.New("子键的 hive/view 与父键不一致")
 		}
-		if err := restoreKeyRecord(ctx, env, subkey, depth+1); err != nil {
+		if err := validateKeyRecordTree(subkey, record.Key, depth+1); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func restoreValueRecord(ctx context.Context, env *maintenance.Env, record valueBackup) error {
+// writeKeyRecord writes a payload that has already passed
+// validateKeyRecordTree.
+func writeKeyRecord(ctx context.Context, env *maintenance.Env, record keyBackup, depth int) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if depth > maxKeyDepth {
+		return fmt.Errorf("注册表键层级超过 %d", maxKeyDepth)
+	}
+	hive := maintenance.Hive(record.Hive)
+	if err := env.Registry.CreateKey(hive, record.View, record.Key); err != nil {
+		return fmt.Errorf("创建注册表键失败: %w", err)
+	}
+	for _, value := range record.Values {
+		if err := setRegValue(env.Registry, hive, record.View, record.Key, value.regValue()); err != nil {
+			return fmt.Errorf("写回注册表值失败: %w", err)
+		}
+	}
+	for _, subkey := range record.SubKeys {
+		if err := writeKeyRecord(ctx, env, subkey, depth+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateValueRecord(record valueBackup) error {
 	hive := maintenance.Hive(record.Hive)
 	if !allowedRestoreTarget(hive, record.View, record.Key) {
 		return errors.New("目标不在允许的 Uninstall / App Paths 范围内")
@@ -206,6 +242,14 @@ func restoreValueRecord(ctx context.Context, env *maintenance.Env, record valueB
 	if !isWritableValueType(record.Type) {
 		return fmt.Errorf("不支持的注册表值类型 %d", record.Type)
 	}
+	return nil
+}
+
+func writeValueRecord(ctx context.Context, env *maintenance.Env, record valueBackup) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	hive := maintenance.Hive(record.Hive)
 	if err := setRegValue(env.Registry, hive, record.View, record.Key, record.regValue()); err != nil {
 		return fmt.Errorf("写回注册表值失败: %w", err)
 	}

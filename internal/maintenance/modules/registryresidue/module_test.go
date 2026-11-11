@@ -733,6 +733,129 @@ func TestRegistryResidueRestoreRejectsMismatchedBackupPayload(t *testing.T) {
 	}
 }
 
+func TestRegistryResidueRestoreRejectsNestedKeyOutsideParent(t *testing.T) {
+	env, store := newTestEnv(t)
+	topKey := testUninstallKey + `\Victim`
+	siblingKey := testUninstallKey + `\Other`
+	if err := env.Registry.SetString(maintenance.HiveCurrentUser, 0, siblingKey, "DisplayName", "Keep"); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(keyBackup{
+		Kind: "registryKey", Hive: "HKCU", View: 0, Key: topKey,
+		Values: []valueData{{Name: "DisplayName", Type: winreg.SZ, StringValue: "Tampered"}},
+		SubKeys: []keyBackup{{
+			Kind: "registryKey", Hive: "HKCU", View: 0, Key: siblingKey,
+			Values: []valueData{{Name: "DisplayName", Type: winreg.SZ, StringValue: "Evil"}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := store.Create("registry.residue", "nested tamper", map[string][]byte{"item-0001.json": payload},
+		[]maintenance.ManifestItem{{
+			Kind: "registryKey", Hive: "HKCU", View: 0, Key: topKey,
+			File: "item-0001.json", SHA256: maintenance.HashBytes(payload),
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, manifest, err := store.Load(backup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := New().(maintenance.BackupRestorer).Restore(context.Background(), env, backup, manifest)
+	if err == nil && len(report.Errors) == 0 {
+		t.Fatal("a nested record outside its parent key must be rejected")
+	}
+	if report.Affected != 0 {
+		t.Fatalf("rejected nested record must not affect anything: %+v", report)
+	}
+	if hasChildKey(t, env.Registry, maintenance.HiveCurrentUser, 0, testUninstallKey, "Victim") {
+		t.Fatal("validation must reject the item before creating the top-level key")
+	}
+	if got, err := env.Registry.GetString(maintenance.HiveCurrentUser, 0, siblingKey, "DisplayName"); err != nil || got != "Keep" {
+		t.Fatalf("sibling key must be unchanged: %q %v", got, err)
+	}
+}
+
+func TestRegistryResidueRestoreValidatesBeforeWritingUnsupportedValueType(t *testing.T) {
+	env, store := newTestEnv(t)
+	key := testUninstallKey + `\Preexisting`
+	if err := env.Registry.SetString(maintenance.HiveCurrentUser, 0, key, "DisplayName", "Original"); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(keyBackup{
+		Kind: "registryKey", Hive: "HKCU", View: 0, Key: key,
+		Values: []valueData{
+			{Name: "DisplayName", Type: winreg.SZ, StringValue: "Changed"},
+			{Name: "BadType", Type: winreg.LINK},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := store.Create("registry.residue", "unsupported value", map[string][]byte{"item-0001.json": payload},
+		[]maintenance.ManifestItem{{
+			Kind: "registryKey", Hive: "HKCU", View: 0, Key: key,
+			File: "item-0001.json", SHA256: maintenance.HashBytes(payload),
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, manifest, err := store.Load(backup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := New().(maintenance.BackupRestorer).Restore(context.Background(), env, backup, manifest)
+	if err == nil && len(report.Errors) == 0 {
+		t.Fatal("an unsupported value type must be rejected")
+	}
+	if report.Affected != 0 {
+		t.Fatalf("unsupported value type must not affect anything: %+v", report)
+	}
+	if got, err := env.Registry.GetString(maintenance.HiveCurrentUser, 0, key, "DisplayName"); err != nil || got != "Original" {
+		t.Fatalf("validation must run before any value write: %q %v", got, err)
+	}
+	if _, err := env.Registry.GetString(maintenance.HiveCurrentUser, 0, key, "BadType"); !errors.Is(err, winreg.ErrNotExist) {
+		t.Fatalf("unsupported value must not be written, err = %v", err)
+	}
+}
+
+func TestRegistryResidueRestoreRequiresManifestSHA256(t *testing.T) {
+	env, store := newTestEnv(t)
+	key := testUninstallKey + `\NoHash`
+	payload, err := json.Marshal(keyBackup{
+		Kind: "registryKey", Hive: "HKCU", View: 0, Key: key,
+		Values: []valueData{{Name: "DisplayName", Type: winreg.SZ, StringValue: "NoHash"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := store.Create("registry.residue", "missing hash", map[string][]byte{"item-0001.json": payload},
+		[]maintenance.ManifestItem{{
+			Kind: "registryKey", Hive: "HKCU", View: 0, Key: key,
+			File: "item-0001.json", SHA256: maintenance.HashBytes(payload),
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, manifest, err := store.Load(backup.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Items[0].SHA256 = ""
+	report, err := New().(maintenance.BackupRestorer).Restore(context.Background(), env, backup, manifest)
+	if err == nil && len(report.Errors) == 0 {
+		t.Fatal("a manifest item without a SHA-256 must be rejected")
+	}
+	if report.Affected != 0 {
+		t.Fatalf("missing SHA-256 must not affect anything: %+v", report)
+	}
+	if hasChildKey(t, env.Registry, maintenance.HiveCurrentUser, 0, testUninstallKey, "NoHash") {
+		t.Fatal("missing SHA-256 must be rejected before any registry write")
+	}
+}
+
 func TestRegistryResidueStableIDAcrossScans(t *testing.T) {
 	env, _ := newTestEnv(t)
 	seedUninstall(t, env, maintenance.HiveCurrentUser, testUninstallKey, "Stable", "Stable App", fmt.Sprintf(`"%s"`, missingExe(t)))
