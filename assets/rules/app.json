@@ -136,11 +136,14 @@
       "id": "app.spotify",
       "category": "app",
       "name": "Spotify 缓存",
-      "description": "Spotify 的本地存储缓存与内嵌浏览器缓存",
+      "description": "Spotify 的离线音频缓存与内嵌浏览器缓存，不影响账号和界面设置",
       "action": "delete",
       "paths": [
         "%LOCALAPPDATA%\\Spotify\\Storage",
-        "%LOCALAPPDATA%\\Spotify\\Browser"
+        "%LOCALAPPDATA%\\Spotify\\Browser\\Cache",
+        "%LOCALAPPDATA%\\Spotify\\Browser\\Code Cache",
+        "%LOCALAPPDATA%\\Spotify\\Browser\\GPUCache",
+        "%LOCALAPPDATA%\\Spotify\\Browser\\Default\\Cache"
       ],
       "include": ["**/*"],
       "exclude": [],

@@ -129,6 +129,52 @@ func TestExpandedRulesAvoidPersonalData(t *testing.T) {
 	}
 }
 
+func TestAppRulesDoNotTargetCEFUserDataRoots(t *testing.T) {
+	rules, err := LoadBuiltinRules(assets.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Electron/CEF user-data roots contain profile state (Local Storage,
+	// Session Storage, IndexedDB) that must never be cleaned as a whole.
+	roots := []string{`\browser`, `\user data`}
+	for _, rule := range rules {
+		if rule.Category != "app" {
+			continue
+		}
+		for _, path := range rule.Paths {
+			trimmed := strings.TrimRight(strings.ReplaceAll(strings.ToLower(path), "/", `\`), `\`)
+			for _, root := range roots {
+				if strings.HasSuffix(trimmed, root) {
+					t.Fatalf("app rule %s targets CEF user-data root %q", rule.ID, path)
+				}
+			}
+		}
+	}
+}
+
+func TestExpandedSystemRulesRequireAdmin(t *testing.T) {
+	rules, err := LoadBuiltinRules(assets.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Rule{}
+	for _, rule := range rules {
+		byID[rule.ID] = rule
+	}
+	for _, id := range []string{"system.prefetch", "system.livekernel", "system.logs.cbs"} {
+		rule, ok := byID[id]
+		if !ok {
+			t.Fatalf("missing rule %s", id)
+		}
+		if !rule.RequiresAdmin {
+			t.Fatalf("rule %s must require admin", id)
+		}
+		if rule.EnabledByDefault {
+			t.Fatalf("rule %s must be default-off", id)
+		}
+	}
+}
+
 func TestBuiltinRuleDefaultsAndDisable(t *testing.T) {
 	rules, err := LoadBuiltinRules(assets.Rules)
 	if err != nil {
