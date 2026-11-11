@@ -60,6 +60,170 @@
       "requiresAdmin": false,
       "risk": "low",
       "enabledByDefault": true
+    },
+    {
+      "id": "browser.brave",
+      "category": "browser",
+      "name": "Brave 缓存",
+      "description": "Brave 各用户配置的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\ShaderCache",
+        "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\DawnCache",
+        "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\GrShaderCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.opera",
+      "category": "browser",
+      "name": "Opera / Opera GX 缓存",
+      "description": "Opera 与 Opera GX 的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Opera Software\\Opera*Stable\\Cache",
+        "%LOCALAPPDATA%\\Opera Software\\Opera*Stable\\Code Cache",
+        "%LOCALAPPDATA%\\Opera Software\\Opera*Stable\\GPUCache",
+        "%LOCALAPPDATA%\\Opera Software\\Opera*Stable\\ShaderCache",
+        "%LOCALAPPDATA%\\Opera Software\\Opera*Stable\\DawnCache",
+        "%LOCALAPPDATA%\\Opera Software\\Opera*Stable\\GrShaderCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.vivaldi",
+      "category": "browser",
+      "name": "Vivaldi 缓存",
+      "description": "Vivaldi 各用户配置的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\ShaderCache",
+        "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\DawnCache",
+        "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\GrShaderCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.chromium",
+      "category": "browser",
+      "name": "Chromium 缓存",
+      "description": "Chromium 各用户配置的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Chromium\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\Chromium\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\Chromium\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\Chromium\\User Data\\*\\ShaderCache",
+        "%LOCALAPPDATA%\\Chromium\\User Data\\*\\DawnCache",
+        "%LOCALAPPDATA%\\Chromium\\User Data\\*\\GrShaderCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.librewolf",
+      "category": "browser",
+      "name": "LibreWolf 缓存",
+      "description": "LibreWolf 各用户配置的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\LibreWolf\\Profiles\\*\\cache2",
+        "%LOCALAPPDATA%\\LibreWolf\\Profiles\\*\\startupCache",
+        "%LOCALAPPDATA%\\LibreWolf\\Profiles\\*\\shader-cache",
+        "%LOCALAPPDATA%\\LibreWolf\\Profiles\\*\\thumbnails"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.waterfox",
+      "category": "browser",
+      "name": "Waterfox 缓存",
+      "description": "Waterfox 各用户配置的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Waterfox\\Profiles\\*\\cache2",
+        "%LOCALAPPDATA%\\Waterfox\\Profiles\\*\\startupCache",
+        "%LOCALAPPDATA%\\Waterfox\\Profiles\\*\\shader-cache",
+        "%LOCALAPPDATA%\\Waterfox\\Profiles\\*\\thumbnails"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.edge.channels",
+      "category": "browser",
+      "name": "Edge Beta/Dev/Canary 缓存",
+      "description": "Edge 预览版通道的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Microsoft\\Edge *\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge *\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge *\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge *\\User Data\\*\\ShaderCache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge *\\User Data\\*\\DawnCache",
+        "%LOCALAPPDATA%\\Microsoft\\Edge *\\User Data\\*\\GrShaderCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "browser.chrome.channels",
+      "category": "browser",
+      "name": "Chrome Beta/Dev/Canary 缓存",
+      "description": "Chrome 预览版通道的网页缓存，不影响书签、历史记录和密码",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Google\\Chrome *\\User Data\\*\\Cache",
+        "%LOCALAPPDATA%\\Google\\Chrome *\\User Data\\*\\Code Cache",
+        "%LOCALAPPDATA%\\Google\\Chrome *\\User Data\\*\\GPUCache",
+        "%LOCALAPPDATA%\\Google\\Chrome *\\User Data\\*\\ShaderCache",
+        "%LOCALAPPDATA%\\Google\\Chrome *\\User Data\\*\\DawnCache",
+        "%LOCALAPPDATA%\\Google\\Chrome *\\User Data\\*\\GrShaderCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
     }
   ]
 }

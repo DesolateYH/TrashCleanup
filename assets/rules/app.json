@@ -79,6 +79,418 @@
       "requiresAdmin": false,
       "risk": "low",
       "enabledByDefault": true
+    },
+    {
+      "id": "app.slack",
+      "category": "app",
+      "name": "Slack 缓存",
+      "description": "Slack 桌面端的缓存与日志，不影响聊天记录",
+      "action": "delete",
+      "paths": [
+        "%APPDATA%\\Slack\\Cache",
+        "%APPDATA%\\Slack\\Code Cache",
+        "%APPDATA%\\Slack\\GPUCache",
+        "%APPDATA%\\Slack\\logs"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.teams.classic",
+      "category": "app",
+      "name": "Teams（经典版）缓存",
+      "description": "Teams 经典版的缓存与日志，不影响聊天记录",
+      "action": "delete",
+      "paths": [
+        "%APPDATA%\\Microsoft\\Teams\\Cache",
+        "%APPDATA%\\Microsoft\\Teams\\Code Cache",
+        "%APPDATA%\\Microsoft\\Teams\\GPUCache",
+        "%APPDATA%\\Microsoft\\Teams\\logs"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.zoom",
+      "category": "app",
+      "name": "Zoom 日志",
+      "description": "Zoom 客户端日志",
+      "action": "delete",
+      "paths": ["%APPDATA%\\Zoom\\logs"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.spotify",
+      "category": "app",
+      "name": "Spotify 缓存",
+      "description": "Spotify 的本地存储缓存与内嵌浏览器缓存",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Spotify\\Storage",
+        "%LOCALAPPDATA%\\Spotify\\Browser"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.notion",
+      "category": "app",
+      "name": "Notion 缓存",
+      "description": "Notion 桌面端的界面缓存，不影响笔记内容",
+      "action": "delete",
+      "paths": [
+        "%APPDATA%\\Notion\\Cache",
+        "%APPDATA%\\Notion\\Code Cache",
+        "%APPDATA%\\Notion\\GPUCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.obsidian",
+      "category": "app",
+      "name": "Obsidian 缓存",
+      "description": "Obsidian 的界面缓存，不影响笔记内容",
+      "action": "delete",
+      "paths": [
+        "%APPDATA%\\obsidian\\Cache",
+        "%APPDATA%\\obsidian\\Code Cache",
+        "%APPDATA%\\obsidian\\GPUCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.adobe.media",
+      "category": "app",
+      "name": "Adobe 媒体缓存",
+      "description": "Adobe 系列软件的媒体预览缓存",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Adobe\\Common\\Media Cache",
+        "%LOCALAPPDATA%\\Adobe\\Common\\Media Cache Files"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.office.filecache",
+      "category": "app",
+      "name": "Office 文件缓存",
+      "description": "Office 文档打开缓存，删除后首次打开会重新生成",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Microsoft\\Office\\16.0\\OfficeFileCache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "app.onedrive.logs",
+      "category": "app",
+      "name": "OneDrive 日志",
+      "description": "OneDrive 同步客户端日志",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Microsoft\\OneDrive\\logs"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.dropbox.cache",
+      "category": "app",
+      "name": "Dropbox 缓存",
+      "description": "Dropbox 桌面客户端缓存，不影响同步文件",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Dropbox\\cache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.jetbrains",
+      "category": "app",
+      "name": "JetBrains 缓存",
+      "description": "JetBrains IDE 的索引缓存、日志与临时文件",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\JetBrains\\*\\caches",
+        "%LOCALAPPDATA%\\JetBrains\\*\\log",
+        "%LOCALAPPDATA%\\JetBrains\\*\\tmp"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.vs.componentcache",
+      "category": "app",
+      "name": "Visual Studio 组件缓存",
+      "description": "Visual Studio 组件模型缓存，删除后重新生成",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Microsoft\\VisualStudio\\*\\ComponentModelCache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.docker.logs",
+      "category": "app",
+      "name": "Docker Desktop 日志",
+      "description": "Docker Desktop 客户端日志",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Docker\\log"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.yarn",
+      "category": "app",
+      "name": "Yarn 缓存",
+      "description": "Yarn 下载包缓存，删除后需要时重新下载",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Yarn\\Cache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.cargo",
+      "category": "app",
+      "name": "Cargo 下载缓存",
+      "description": "Rust Cargo 下载的依赖包缓存，删除后需要时重新下载",
+      "action": "delete",
+      "paths": ["%USERPROFILE%\\.cargo\\registry\\cache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.conda",
+      "category": "app",
+      "name": "Conda 包缓存",
+      "description": "Conda 已下载的包缓存，删除后需要时重新下载",
+      "action": "delete",
+      "paths": [
+        "%USERPROFILE%\\.conda\\pkgs",
+        "%LOCALAPPDATA%\\conda\\conda\\pkgs"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.nuget",
+      "category": "app",
+      "name": "NuGet 全局包",
+      "description": "NuGet 全局包缓存，删除后项目还原时需要重新下载",
+      "action": "delete",
+      "paths": ["%USERPROFILE%\\.nuget\\packages"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "app.gradle",
+      "category": "app",
+      "name": "Gradle 缓存",
+      "description": "Gradle 依赖与构建缓存，删除后构建时需要重新下载",
+      "action": "delete",
+      "paths": ["%USERPROFILE%\\.gradle\\caches"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "app.maven",
+      "category": "app",
+      "name": "Maven 本地仓库",
+      "description": "Maven 本地依赖仓库，删除后构建时需要重新下载",
+      "action": "delete",
+      "paths": ["%USERPROFILE%\\.m2\\repository"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "app.go-mod",
+      "category": "app",
+      "name": "Go 模块缓存",
+      "description": "Go 模块下载缓存，删除后构建时会重新下载",
+      "action": "delete",
+      "paths": ["%USERPROFILE%\\go\\pkg\\mod"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "app.pnpm",
+      "category": "app",
+      "name": "pnpm store",
+      "description": "pnpm 全局包存储，删除后所有项目需要重新安装依赖",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\pnpm\\store"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "high",
+      "enabledByDefault": false
+    },
+    {
+      "id": "app.steam",
+      "category": "app",
+      "name": "Steam 缓存",
+      "description": "Steam 客户端网页与着色器缓存、日志，不影响已安装游戏",
+      "action": "delete",
+      "paths": [
+        "%ProgramFiles(x86)%\\Steam\\appcache",
+        "%ProgramFiles(x86)%\\Steam\\htmlcache",
+        "%ProgramFiles(x86)%\\Steam\\logs",
+        "%ProgramFiles(x86)%\\Steam\\steamapps\\shadercache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "app.epic",
+      "category": "app",
+      "name": "Epic 启动器缓存",
+      "description": "Epic Games 启动器的网页缓存与日志",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\EpicGamesLauncher\\Saved\\webcache",
+        "%LOCALAPPDATA%\\EpicGamesLauncher\\Saved\\Logs"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.battlenet",
+      "category": "app",
+      "name": "战网缓存",
+      "description": "Battle.net 客户端缓存，不影响已安装游戏",
+      "action": "delete",
+      "paths": [
+        "%ProgramData%\\Blizzard Entertainment\\Battle.net\\Cache",
+        "%LOCALAPPDATA%\\Blizzard Entertainment\\Battle.net\\Cache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.gog",
+      "category": "app",
+      "name": "GOG Galaxy 缓存",
+      "description": "GOG Galaxy 客户端的网页缓存与日志",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\GOG.com\\Galaxy\\webcache",
+        "%LOCALAPPDATA%\\GOG.com\\Galaxy\\logs"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "app.ea",
+      "category": "app",
+      "name": "EA App 缓存",
+      "description": "EA Desktop 客户端的缓存与日志，不影响已安装游戏",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\Electronic Arts\\EA Desktop\\Logs",
+        "%LOCALAPPDATA%\\Electronic Arts\\EA Desktop\\Cache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
     }
   ]
 }

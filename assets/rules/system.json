@@ -145,6 +145,157 @@
       "requiresAdmin": false,
       "risk": "low",
       "enabledByDefault": true
+    },
+    {
+      "id": "system.shader.directx",
+      "category": "system",
+      "name": "DirectX 着色器缓存",
+      "description": "DirectX 编译生成的着色器缓存，删除后会自动重建",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\D3DSCache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.shader.nvidia",
+      "category": "system",
+      "name": "NVIDIA 着色器缓存",
+      "description": "NVIDIA 显卡驱动的着色器缓存，删除后会自动重建",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\NVIDIA\\DXCache",
+        "%LOCALAPPDATA%\\NVIDIA\\GLCache",
+        "%ProgramData%\\NVIDIA Corporation\\NV_Cache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.shader.amd",
+      "category": "system",
+      "name": "AMD 着色器缓存",
+      "description": "AMD 显卡驱动的着色器缓存，删除后会自动重建",
+      "action": "delete",
+      "paths": [
+        "%LOCALAPPDATA%\\AMD\\DxCache",
+        "%LOCALAPPDATA%\\AMD\\GLCache"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.shader.intel",
+      "category": "system",
+      "name": "Intel 着色器缓存",
+      "description": "Intel 显卡驱动的着色器缓存，删除后会自动重建",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Intel\\ShaderCache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.crashdumps.user",
+      "category": "system",
+      "name": "用户崩溃转储",
+      "description": "应用程序崩溃时生成的用户级转储文件",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\CrashDumps"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.inetcache",
+      "category": "system",
+      "name": "旧版 Internet 缓存",
+      "description": "WinINet 旧版缓存目录，删除后相关应用会重新下载",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Microsoft\\Windows\\INetCache"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.downloadedinstallations",
+      "category": "system",
+      "name": "已下载安装包缓存",
+      "description": "部分安装程序解压后残留的安装包缓存",
+      "action": "delete",
+      "paths": ["%LOCALAPPDATA%\\Downloaded Installations"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": false,
+      "risk": "low",
+      "enabledByDefault": true
+    },
+    {
+      "id": "system.prefetch",
+      "category": "system",
+      "name": "预读取文件",
+      "description": "Windows 预读取文件，删除后应用首次启动可能变慢",
+      "action": "delete",
+      "paths": ["%WINDIR%\\Prefetch"],
+      "include": ["*.pf"],
+      "exclude": [],
+      "deleteMode": "files",
+      "requiresAdmin": true,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "system.livekernel",
+      "category": "system",
+      "name": "内核实时报告",
+      "description": "内核组件生成的实时故障报告，用于诊断",
+      "action": "delete",
+      "paths": ["%WINDIR%\\LiveKernelReports"],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": true,
+      "risk": "medium",
+      "enabledByDefault": false
+    },
+    {
+      "id": "system.logs.cbs",
+      "category": "system",
+      "name": "CBS/DISM/Windows Update 日志",
+      "description": "组件服务、DISM 与 Windows 更新日志，排障时建议保留",
+      "action": "delete",
+      "paths": [
+        "%WINDIR%\\Logs\\CBS",
+        "%WINDIR%\\Logs\\DISM",
+        "%WINDIR%\\Logs\\WindowsUpdate"
+      ],
+      "include": ["**/*"],
+      "exclude": [],
+      "deleteMode": "contents",
+      "requiresAdmin": true,
+      "risk": "medium",
+      "enabledByDefault": false
     }
   ]
 }

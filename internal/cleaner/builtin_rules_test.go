@@ -63,6 +63,72 @@ func TestBrowserRulesNeverTouchSensitiveData(t *testing.T) {
 	}
 }
 
+func TestExpandedBuiltinRulesExist(t *testing.T) {
+	rules, err := LoadBuiltinRules(assets.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Rule{}
+	for _, rule := range rules {
+		byID[rule.ID] = rule
+	}
+	expected := []string{
+		"browser.brave", "browser.opera", "browser.vivaldi", "browser.chromium",
+		"browser.librewolf", "browser.waterfox", "browser.edge.channels", "browser.chrome.channels",
+		"app.slack", "app.teams.classic", "app.zoom", "app.spotify", "app.notion",
+		"app.obsidian", "app.adobe.media", "app.office.filecache", "app.onedrive.logs",
+		"app.dropbox.cache", "app.jetbrains", "app.vs.componentcache", "app.docker.logs",
+		"app.npm", "app.yarn", "app.cargo", "app.conda", "app.nuget", "app.gradle",
+		"app.maven", "app.go-mod", "app.pnpm", "app.steam", "app.epic", "app.battlenet",
+		"app.gog", "app.ea",
+		"system.shader.directx", "system.shader.nvidia", "system.shader.amd",
+		"system.shader.intel", "system.crashdumps.user", "system.inetcache",
+		"system.downloadedinstallations", "system.prefetch", "system.livekernel",
+		"system.logs.cbs",
+	}
+	for _, id := range expected {
+		if _, ok := byID[id]; !ok {
+			t.Fatalf("missing rule %s", id)
+		}
+	}
+}
+
+func TestExpandedHighRiskRulesAreDefaultOff(t *testing.T) {
+	rules, err := LoadBuiltinRules(assets.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rule := range rules {
+		if rule.Risk != RiskLow && rule.EnabledByDefault {
+			t.Fatalf("high/medium rule %s must be default-off", rule.ID)
+		}
+	}
+}
+
+func TestExpandedRulesAvoidPersonalData(t *testing.T) {
+	rules, err := LoadBuiltinRules(assets.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	banned := []string{
+		"local storage", "indexeddb", "session storage", "service worker",
+		"bookmark", "history", "cookie", "login data", "password", "web data",
+	}
+	for _, rule := range rules {
+		if rule.Category != "browser" && rule.Category != "app" {
+			continue
+		}
+		for _, path := range rule.Paths {
+			lower := strings.ToLower(path)
+			for _, word := range banned {
+				if strings.Contains(lower, word) {
+					t.Fatalf("rule %s points at personal data %q", rule.ID, path)
+				}
+			}
+		}
+	}
+}
+
 func TestBuiltinRuleDefaultsAndDisable(t *testing.T) {
 	rules, err := LoadBuiltinRules(assets.Rules)
 	if err != nil {
