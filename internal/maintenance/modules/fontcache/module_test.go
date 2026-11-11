@@ -116,7 +116,10 @@ func TestFontCacheExecuteStopsDeletesAndStarts(t *testing.T) {
 }
 
 func TestFontCacheStopFailureAborts(t *testing.T) {
-	runner := &modules.FakeRunner{Err: errors.New("stop failed")}
+	runner := &modules.FakeRunner{
+		Err:    errors.New("exit status 5"),
+		Output: maintenance.CommandOutput{ExitCode: 5, Stderr: "Access is denied."},
+	}
 	env := modules.NewEnv(t, runner)
 	root, _ := createFontCache(t, env)
 	mod := New()
@@ -139,6 +142,50 @@ func TestFontCacheStopFailureAborts(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "FontCache.dat")); err != nil {
 		t.Fatalf("stop failure must keep cache files: %v", err)
+	}
+}
+
+func TestFontCacheAlreadyStoppedServiceContinues(t *testing.T) {
+	runner := &modules.FakeRunner{}
+	runner.OnRun = func() {
+		if len(runner.Runs) == 1 {
+			// sc.exe returns ERROR_SERVICE_NOT_ACTIVE (1062) when FontCache is
+			// demand-started and not currently running.
+			runner.Output = maintenance.CommandOutput{
+				ExitCode: 1062,
+				Stderr:   "The service has not been started.",
+			}
+			runner.Err = errors.New("exit status 1062")
+			return
+		}
+		runner.Output = maintenance.CommandOutput{}
+		runner.Err = nil
+	}
+	env := modules.NewEnv(t, runner)
+	root, want := createFontCache(t, env)
+	mod := New()
+	result, err := mod.Scan(context.Background(), env, maintenance.ScanOptions{}, nil)
+	if err != nil || len(result.Items) != 1 {
+		t.Fatalf("scan failed: %+v %v", result, err)
+	}
+
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID, ItemIDs: []string{result.Items[0].ID}, Action: actionClean,
+	}, nil)
+	if err != nil {
+		t.Fatalf("already-stopped service must not abort: %v", err)
+	}
+	if len(runner.Runs) != 2 {
+		t.Fatalf("expected stop and start, got %+v", runner.Runs)
+	}
+	if strings.Join(runner.Runs[0].Args, " ") != "stop FontCache" || strings.Join(runner.Runs[1].Args, " ") != "start FontCache" {
+		t.Fatalf("unexpected command order: %+v", runner.Runs)
+	}
+	if report.Affected != 1 || report.FreedBytes != want {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if _, err := os.Stat(filepath.Join(root, "FontCache.dat")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("cache file should have been deleted: %v", err)
 	}
 }
 

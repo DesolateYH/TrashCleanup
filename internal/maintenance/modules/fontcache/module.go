@@ -141,7 +141,7 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 		Args:    []string{"stop", serviceName},
 		Timeout: serviceTimeout,
 	})
-	if stopErr != nil {
+	if stopErr != nil && !serviceAlreadyStopped(stopOut) {
 		failure := commandFailure("sc.exe stop "+serviceName, stopOut, stopErr)
 		report.Errors = append(report.Errors, failure.Error())
 		logResult(env, path, 0, "failed", failure.Error())
@@ -385,6 +385,19 @@ func cacheSize(ctx context.Context, root string) (int64, bool, error) {
 		return total, true, fmt.Errorf("遍历字体缓存目录 %q 失败: %w", root, walkErr)
 	}
 	return total, true, nil
+}
+
+// serviceAlreadyStopped reports whether sc stop failed because the service was
+// not running (Win32 ERROR_SERVICE_NOT_ACTIVE, 1062). FontCache is a
+// demand-start service, so "not started" is a normal state, not a failure.
+func serviceAlreadyStopped(out maintenance.CommandOutput) bool {
+	if out.ExitCode == 1062 {
+		return true
+	}
+	detail := strings.ToLower(out.Stdout + "\n" + out.Stderr)
+	return strings.Contains(detail, "1062") ||
+		strings.Contains(detail, "not been started") ||
+		strings.Contains(detail, "not started")
 }
 
 func commandFailure(name string, out maintenance.CommandOutput, err error) error {
