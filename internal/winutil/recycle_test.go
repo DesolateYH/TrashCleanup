@@ -133,15 +133,16 @@ func TestRecycleGateRejectsPermanentDelete(t *testing.T) {
 	}
 }
 
-// TestRecycleSinkPreDeleteItemReadsFlags pins the COM argument order: COM
-// passes (this, pifop, flags, item), so the recycle gate must read the flags
-// argument rather than the IFileOperation pointer.
+// TestRecycleSinkPreDeleteItemReadsFlags pins the documented native argument
+// order: PreDeleteItem(DWORD dwFlags, IShellItem *psiItem) plus the COM this
+// pointer, so the Go callback receives (this, dwFlags, psiItem).
+// https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperationprogresssink-predeleteitem
 func TestRecycleSinkPreDeleteItemReadsFlags(t *testing.T) {
-	var fileOperation byte
-	pifop := unsafe.Pointer(&fileOperation)
+	var item byte
+	itemPtr := unsafe.Pointer(&item)
 
 	allowed := &recycleProgressSink{vtbl: &recycleSinkVtable, refs: 1}
-	if hr := recycleSinkPreDeleteItem(unsafe.Pointer(allowed), pifop, uintptr(tsfDeleteRecycleIfPossible), nil); hr != 0 {
+	if hr := recycleSinkPreDeleteItem(unsafe.Pointer(allowed), uintptr(tsfDeleteRecycleIfPossible), itemPtr); hr != 0 {
 		t.Fatalf("recyclable item returned 0x%X, want S_OK", hr)
 	}
 	if atomic.LoadInt32(&allowed.preDeleteCalled) == 0 || atomic.LoadInt32(&allowed.recycleAllowed) == 0 {
@@ -149,7 +150,7 @@ func TestRecycleSinkPreDeleteItemReadsFlags(t *testing.T) {
 	}
 
 	denied := &recycleProgressSink{vtbl: &recycleSinkVtable, refs: 1}
-	if hr := recycleSinkPreDeleteItem(unsafe.Pointer(denied), pifop, 0, nil); hr != uintptr(hresultEAbort) {
+	if hr := recycleSinkPreDeleteItem(unsafe.Pointer(denied), 0, itemPtr); hr != uintptr(hresultEAbort) {
 		t.Fatalf("permanent delete returned 0x%X, want E_ABORT", hr)
 	}
 	if atomic.LoadInt32(&denied.preDeleteCalled) == 0 {
@@ -160,17 +161,18 @@ func TestRecycleSinkPreDeleteItemReadsFlags(t *testing.T) {
 	}
 }
 
-// TestRecycleSinkPostDeleteItemStoresDeleteHR pins the PostDeleteItem argument
-// order: COM passes (this, pifop, flags, item, hrDelete, newlyCreated), so the
-// HRESULT must come from the fifth argument.
+// TestRecycleSinkPostDeleteItemStoresDeleteHR pins the documented native
+// argument order: PostDeleteItem(DWORD dwFlags, IShellItem *psiItem, HRESULT
+// hrDelete, IShellItem *psiNewlyCreated) plus the COM this pointer, so the Go
+// callback receives (this, dwFlags, psiItem, hrDelete, psiNewlyCreated).
+// https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifileoperationprogresssink-postdeleteitem
 func TestRecycleSinkPostDeleteItemStoresDeleteHR(t *testing.T) {
-	var fileOperation, item, newlyCreated byte
+	var item, newlyCreated byte
 	deleteHR := uintptr(0x80070005)
 
 	sink := &recycleProgressSink{vtbl: &recycleSinkVtable, refs: 1}
 	hr := recycleSinkPostDeleteItem(
 		unsafe.Pointer(sink),
-		unsafe.Pointer(&fileOperation),
 		0,
 		unsafe.Pointer(&item),
 		deleteHR,
