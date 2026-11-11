@@ -45,18 +45,19 @@ type Env struct {
 }
 
 // NewEnv builds an Env with the core dependencies wired. The not-yet-implemented
-// dependencies (Registry, VolumeCaches, and later ResolveShortcut/etc.) are left
-// nil and set by later tasks. Recycle defaults to winutil.RecyclePaths, returning
-// only the success count.
+// dependencies (Registry and later ResolveShortcut/etc.) are left nil and set by
+// later tasks. VolumeCaches defaults to the Windows registry store. Recycle
+// defaults to winutil.RecyclePaths, returning only the success count.
 func NewEnv(policy *safety.Policy, logger *config.Logger, runner CommandRunner, backups BackupStore, paths Paths, isAdmin bool) *Env {
 	return &Env{
-		Policy:  policy,
-		Logger:  logger,
-		Runner:  runner,
-		Backups: backups,
-		Paths:   paths,
-		Now:     time.Now,
-		IsAdmin: isAdmin,
+		Policy:       policy,
+		Logger:       logger,
+		Runner:       runner,
+		Backups:      backups,
+		VolumeCaches: NewWindowsVolumeCacheStore(),
+		Paths:        paths,
+		Now:          time.Now,
+		IsAdmin:      isAdmin,
 		Recycle: func(paths []string) (int, error) {
 			result, err := winutil.RecyclePaths(paths)
 			if err != nil {

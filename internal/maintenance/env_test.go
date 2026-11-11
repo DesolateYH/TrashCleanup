@@ -79,8 +79,11 @@ func TestNewEnvWiresFieldsAndLeavesUnimplementedNil(t *testing.T) {
 	if env.Runner == nil {
 		t.Fatal("Runner not wired")
 	}
-	if env.Policy != nil || env.Logger != nil || env.Backups != nil || env.Registry != nil || env.VolumeCaches != nil {
+	if env.Policy != nil || env.Logger != nil || env.Backups != nil || env.Registry != nil {
 		t.Fatal("unimplemented dependencies must remain nil")
+	}
+	if env.VolumeCaches == nil {
+		t.Fatal("VolumeCaches must default to the Windows registry store")
 	}
 	if env.Now == nil {
 		t.Fatal("Now must be set")
