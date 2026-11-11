@@ -355,7 +355,7 @@ func TestWindowsOldExecuteWarnsWhenFolderRemains(t *testing.T) {
 	}
 }
 
-func TestWindowsOldExecuteWarnsWhenNothingFreed(t *testing.T) {
+func TestWindowsOldExecuteSucceedsWithWarningWhenNothingFreed(t *testing.T) {
 	store := newStoreWithHandlers(t)
 	env := modules.NewEnv(t, nil)
 	env.Paths.SystemDrive = t.TempDir()
@@ -378,14 +378,61 @@ func TestWindowsOldExecuteWarnsWhenNothingFreed(t *testing.T) {
 	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
 		ModuleID: moduleID, ItemIDs: []string{result.Items[0].ID}, Action: actionClean,
 	}, nil)
-	if err == nil {
-		t.Fatal("zero freed bytes must not be reported as success")
+	if err != nil {
+		t.Fatalf("an empty folder that was removed must not fail: %v", err)
 	}
 	if report.Affected != 1 || report.FreedBytes != 0 {
 		t.Fatalf("unexpected counts: %+v", report)
 	}
-	if !strings.Contains(report.RestoreHint, "Windows 磁盘清理") {
-		t.Fatalf("missing cleanup guidance: %+v", report.RestoreHint)
+	if len(report.Errors) != 0 {
+		t.Fatalf("zero freed bytes must not be an error: %+v", report.Errors)
+	}
+	if len(report.Warnings) == 0 {
+		t.Fatalf("zero freed bytes must add a warning: %+v", report)
+	}
+	if report.RestoreHint != "" {
+		t.Fatalf("successful cleanup must not request a restore: %+v", report)
+	}
+}
+
+func TestWindowsOldExecuteSkipsAlreadyGoneFolder(t *testing.T) {
+	store := newStoreWithHandlers(t)
+	runner := &modules.FakeRunner{}
+	env := modules.NewEnv(t, runner)
+	env.Paths.SystemDrive = t.TempDir()
+	env.VolumeCaches = store
+	path := filepath.Join(env.Paths.SystemDrive, "Windows.old")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "x"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mod := New()
+	result, err := mod.Scan(context.Background(), env, maintenance.ScanOptions{IsAdmin: true}, nil)
+	if err != nil || len(result.Items) != 1 {
+		t.Fatalf("scan failed: %+v %v", result, err)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID, ItemIDs: []string{result.Items[0].ID}, Action: actionClean,
+	}, nil)
+	if err != nil {
+		t.Fatalf("an already-gone folder must not fail: %v", err)
+	}
+	if len(runner.Runs) != 0 {
+		t.Fatalf("cleanmgr must not run when nothing exists: %+v", runner.Runs)
+	}
+	if report.Affected != 0 || report.FreedBytes != 0 || len(report.Errors) != 0 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if len(report.Skipped) != 1 || report.Skipped[0].Reason != "already_gone" {
+		t.Fatalf("already-gone folder not flagged: %+v", report.Skipped)
+	}
+	if len(report.Warnings) == 0 {
+		t.Fatalf("already-gone folder must add a warning: %+v", report)
 	}
 }
 

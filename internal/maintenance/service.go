@@ -152,6 +152,7 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest, progress func
 	report := Report{
 		ModuleID: req.ModuleID,
 		Action:   req.Action,
+		Warnings: []string{},
 		Skipped:  []SkippedItem{},
 		Errors:   []string{},
 	}
@@ -196,11 +197,15 @@ func (s *Service) Execute(ctx context.Context, req ExecuteRequest, progress func
 
 	moduleReport.Skipped = append(report.Skipped, moduleReport.Skipped...)
 	moduleReport.Errors = append(report.Errors, moduleReport.Errors...)
+	moduleReport.Warnings = append(report.Warnings, moduleReport.Warnings...)
 	if moduleReport.Skipped == nil {
 		moduleReport.Skipped = []SkippedItem{}
 	}
 	if moduleReport.Errors == nil {
 		moduleReport.Errors = []string{}
+	}
+	if moduleReport.Warnings == nil {
+		moduleReport.Warnings = []string{}
 	}
 	moduleReport.ModuleID = req.ModuleID
 	moduleReport.Action = req.Action

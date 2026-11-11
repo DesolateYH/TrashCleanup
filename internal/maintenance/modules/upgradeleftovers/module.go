@@ -128,6 +128,7 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 	report = maintenance.Report{
 		ModuleID: moduleID,
 		Action:   actionClean,
+		Warnings: []string{},
 		Skipped:  []maintenance.SkippedItem{},
 		Errors:   []string{},
 	}
@@ -162,6 +163,36 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 		return report, errors.New("Windows 升级残留: 请求不包含本次扫描的条目")
 	}
 
+	// Snapshot which selected paths exist at execution start. A path may already
+	// be gone because another module (for example windowsold) cleaned the same
+	// upgrade leftovers; that is a skip, not a failure.
+	before := make([]scannedTarget, 0, len(selected))
+	for _, path := range selected {
+		size, exists, err := folderSize(ctx, path)
+		if err != nil {
+			report.Errors = append(report.Errors, err.Error())
+			logResult(env, path, 0, "failed", err.Error())
+			return report, err
+		}
+		if !exists {
+			report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: itemID(path), Reason: "already_gone"})
+			logResult(env, path, 0, "skipped", "路径已不存在")
+			continue
+		}
+		before = append(before, scannedTarget{path: path, size: size})
+	}
+	if len(before) == 0 {
+		const warning = "所选 Windows 升级残留路径已不存在（可能已被其他模块清理），无需再次清理。"
+		report.Warnings = append(report.Warnings, warning)
+		if progress != nil {
+			progress(maintenance.Progress{
+				CurrentItem: "Windows 升级残留",
+				Message:     warning,
+			})
+		}
+		return report, nil
+	}
+
 	// RunVolumeCleanup silently skips a handler whose VolumeCaches subkey is
 	// absent, so cleanmgr would exit 0 without doing anything. Detect that
 	// before touching the registry flags or running the command.
@@ -177,25 +208,6 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 		)
 		report.Errors = append(report.Errors, failure.Error())
 		return report, failure
-	}
-
-	// Revalidate every selected path and remember its current size. Nothing runs
-	// when a selected path disappeared or is no longer a plain directory.
-	before := make([]scannedTarget, 0, len(selected))
-	for _, path := range selected {
-		size, exists, err := folderSize(ctx, path)
-		if err != nil {
-			report.Errors = append(report.Errors, err.Error())
-			logResult(env, path, 0, "failed", err.Error())
-			return report, err
-		}
-		if !exists {
-			failure := fmt.Errorf("路径 %q 已不存在", path)
-			report.Errors = append(report.Errors, failure.Error())
-			logResult(env, path, 0, "failed", failure.Error())
-			return report, failure
-		}
-		before = append(before, scannedTarget{path: path, size: size})
 	}
 
 	if cleanupErr := maintenance.RunVolumeCleanup(ctx, env.Runner, env.VolumeCaches, maintenance.DefaultCleanmgrSageset, cleanupHandlers); cleanupErr != nil {
@@ -235,16 +247,13 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 
 	report.FreedBytes = freed
 	report.Affected = affected
-	if len(remaining) > 0 || unverified || freed == 0 {
+	if len(remaining) > 0 || unverified {
 		report.RestoreHint = failureHint
 		var failure error
-		switch {
-		case len(remaining) > 0:
+		if len(remaining) > 0 {
 			failure = fmt.Errorf("Windows 升级残留: 清理后以下路径仍然存在：%s。%s", strings.Join(remaining, "；"), failureHint)
-		case unverified:
+		} else {
 			failure = fmt.Errorf("Windows 升级残留: 无法确认清理结果。%s", failureHint)
-		default:
-			failure = fmt.Errorf("Windows 升级残留: 清理后未释放任何空间。%s", failureHint)
 		}
 		report.Errors = append(report.Errors, failure.Error())
 		if progress != nil {
@@ -256,6 +265,20 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 			})
 		}
 		return report, failure
+	}
+
+	if freed == 0 {
+		const warning = "所选 Windows 升级残留路径已清理，但未释放可统计的空间（目录可能为空）。"
+		report.Warnings = append(report.Warnings, warning)
+		if progress != nil {
+			progress(maintenance.Progress{
+				ScannedItems: affected,
+				ScannedBytes: freed,
+				CurrentItem:  "Windows 升级残留",
+				Message:      warning,
+			})
+		}
+		return report, nil
 	}
 
 	if progress != nil {

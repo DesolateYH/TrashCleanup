@@ -145,6 +145,7 @@ type Report struct {
 	Action         string        `json:"action"`
 	FreedBytes     int64         `json:"freedBytes"`
 	Affected       int64         `json:"affected"`
+	Warnings       []string      `json:"warnings"`
 	Skipped        []SkippedItem `json:"skipped"`
 	Errors         []string      `json:"errors"`
 	BackupID       string        `json:"backupId"`

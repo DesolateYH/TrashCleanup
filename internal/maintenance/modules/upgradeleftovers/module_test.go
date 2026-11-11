@@ -11,6 +11,7 @@ import (
 
 	"trashcleanup/internal/maintenance"
 	modules "trashcleanup/internal/maintenance/modules"
+	"trashcleanup/internal/maintenance/modules/windowsold"
 )
 
 func TestUpgradeLeftoversScanKnownPaths(t *testing.T) {
@@ -434,7 +435,7 @@ func TestUpgradeLeftoversExecuteWarnsWhenPathRemains(t *testing.T) {
 	}
 }
 
-func TestUpgradeLeftoversExecuteWarnsWhenNothingFreed(t *testing.T) {
+func TestUpgradeLeftoversExecuteSucceedsWithWarningWhenNothingFreed(t *testing.T) {
 	store := newStoreWithHandlers(t)
 	env := modules.NewEnv(t, nil)
 	env.Paths.SystemDrive = t.TempDir()
@@ -458,14 +459,127 @@ func TestUpgradeLeftoversExecuteWarnsWhenNothingFreed(t *testing.T) {
 	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
 		ModuleID: moduleID, ItemIDs: []string{result.Items[0].ID}, Action: actionClean,
 	}, nil)
-	if err == nil {
-		t.Fatal("zero freed bytes must not be reported as success")
+	if err != nil {
+		t.Fatalf("an empty path that was removed must not fail: %v", err)
 	}
 	if report.Affected != 1 || report.FreedBytes != 0 {
 		t.Fatalf("unexpected counts: %+v", report)
 	}
-	if !strings.Contains(report.RestoreHint, "Windows 磁盘清理") {
-		t.Fatalf("missing cleanup guidance: %+v", report.RestoreHint)
+	if len(report.Errors) != 0 {
+		t.Fatalf("zero freed bytes must not be an error: %+v", report.Errors)
+	}
+	if len(report.Warnings) == 0 {
+		t.Fatalf("zero freed bytes must add a warning: %+v", report)
+	}
+	if report.RestoreHint != "" {
+		t.Fatalf("successful cleanup must not request a restore: %+v", report)
+	}
+}
+
+func TestUpgradeLeftoversExecuteSkipsAlreadyGonePath(t *testing.T) {
+	store := newStoreWithHandlers(t)
+	runner := &modules.FakeRunner{}
+	env := modules.NewEnv(t, runner)
+	env.Paths.SystemDrive = t.TempDir()
+	env.Paths.WindowsDir = t.TempDir()
+	env.VolumeCaches = store
+	path := filepath.Join(env.Paths.SystemDrive, "$Windows.~BT")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "x.log"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mod := New()
+	result, err := mod.Scan(context.Background(), env, maintenance.ScanOptions{IsAdmin: true}, nil)
+	if err != nil || len(result.Items) != 1 {
+		t.Fatalf("scan failed: %+v %v", result, err)
+	}
+	// Another module (or the user) removed the path after the scan.
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID, ItemIDs: []string{result.Items[0].ID}, Action: actionClean,
+	}, nil)
+	if err != nil {
+		t.Fatalf("an already-gone path must not fail: %v", err)
+	}
+	if len(runner.Runs) != 0 {
+		t.Fatalf("cleanmgr must not run when nothing exists: %+v", runner.Runs)
+	}
+	if report.Affected != 0 || report.FreedBytes != 0 || len(report.Errors) != 0 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if len(report.Skipped) != 1 || report.Skipped[0].Reason != "already_gone" {
+		t.Fatalf("already-gone path not flagged: %+v", report.Skipped)
+	}
+	if len(report.Warnings) == 0 {
+		t.Fatalf("already-gone path must add a warning: %+v", report)
+	}
+}
+
+func TestUpgradeLeftoversSkipsPathRemovedByWindowsOld(t *testing.T) {
+	env := modules.NewEnv(t, nil)
+	env.Paths.SystemDrive = t.TempDir()
+	env.Paths.WindowsDir = t.TempDir()
+	path := filepath.Join(env.Paths.SystemDrive, "$Windows.~BT")
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(path, "x.log"), []byte("1234"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newStoreWithHandlers(t)
+	if err := store.Set(string(maintenance.HandlerPreviousInstallations), 0); err != nil {
+		t.Fatal(err)
+	}
+	runner := &modules.FakeRunner{OnRun: func() {
+		if err := os.RemoveAll(path); err != nil {
+			t.Errorf("remove simulated leftover: %v", err)
+		}
+	}}
+	env.Runner = runner
+	env.VolumeCaches = store
+
+	upgrade := New()
+	upgradeScan, err := upgrade.Scan(context.Background(), env, maintenance.ScanOptions{IsAdmin: true}, nil)
+	if err != nil || len(upgradeScan.Items) != 1 {
+		t.Fatalf("upgrade scan failed: %+v %v", upgradeScan, err)
+	}
+	old := windowsold.New()
+	oldScan, err := old.Scan(context.Background(), env, maintenance.ScanOptions{IsAdmin: true}, nil)
+	if err != nil || len(oldScan.Items) != 1 {
+		t.Fatalf("windows.old scan failed: %+v %v", oldScan, err)
+	}
+
+	if _, err := old.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "system.windowsold", ItemIDs: []string{oldScan.Items[0].ID}, Action: actionClean,
+	}, nil); err != nil {
+		t.Fatalf("windows.old cleanup failed: %v", err)
+	}
+	if len(runner.Runs) != 1 {
+		t.Fatalf("windows.old cleanup must run once: %+v", runner.Runs)
+	}
+
+	report, err := upgrade.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: moduleID, ItemIDs: []string{upgradeScan.Items[0].ID}, Action: actionClean,
+	}, nil)
+	if err != nil {
+		t.Fatalf("the second module must not fail on a shared path: %v", err)
+	}
+	if len(runner.Runs) != 1 {
+		t.Fatalf("the second module must not run cleanmgr: %+v", runner.Runs)
+	}
+	if report.Affected != 0 || len(report.Errors) != 0 {
+		t.Fatalf("unexpected report: %+v", report)
+	}
+	if len(report.Skipped) != 1 || report.Skipped[0].Reason != "already_gone" {
+		t.Fatalf("shared path not skipped as already gone: %+v", report.Skipped)
+	}
+	if len(report.Warnings) == 0 {
+		t.Fatalf("shared path must add a warning: %+v", report)
 	}
 }
 
