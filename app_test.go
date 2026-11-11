@@ -390,6 +390,7 @@ func TestAppInitMaintenanceWiresServiceAndBackups(t *testing.T) {
 		"system.deliveryoptimization",
 		"system.storecache",
 		"system.fontcache",
+		"system.windowsold",
 	}
 	if len(modules) != len(wantModules) {
 		t.Fatalf("unexpected module count: got %+v", modules)

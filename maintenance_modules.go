@@ -5,6 +5,7 @@ import (
 	"trashcleanup/internal/maintenance/modules/deliveryoptimization"
 	"trashcleanup/internal/maintenance/modules/fontcache"
 	"trashcleanup/internal/maintenance/modules/storecache"
+	"trashcleanup/internal/maintenance/modules/windowsold"
 )
 
 // registerMaintenanceModules returns the maintenance modules enabled in this
@@ -15,5 +16,6 @@ func registerMaintenanceModules(env *maintenance.Env) []maintenance.Module {
 		deliveryoptimization.New(),
 		storecache.New(),
 		fontcache.New(),
+		windowsold.New(),
 	}
 }
