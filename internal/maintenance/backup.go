@@ -207,6 +207,26 @@ func (s *FileBackupStore) LoadFile(backupID, name string) ([]byte, error) {
 	return s.readConfinedFile(dir, name, backupFinal)
 }
 
+// Remove deletes the stored backup with the given id. The id must be a single
+// safe path component, and the directory must resolve inside the pinned root
+// without being a reparse point. Removing an absent backup is a no-op.
+func (s *FileBackupStore) Remove(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if !validPathComponent(id) {
+		return fmt.Errorf("maintenance: invalid backup id %q", id)
+	}
+	dir := filepath.Join(s.root, id)
+	if _, err := resolveDirFinal(dir, s.rootFinal, id); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	return os.RemoveAll(dir)
+}
+
 // Prune removes backup directories whose manifest creation time is older than
 // retentionDays before now.
 func (s *FileBackupStore) Prune(now time.Time, retentionDays int) error {

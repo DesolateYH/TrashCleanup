@@ -128,6 +128,17 @@ func restoreValueRecord(ctx context.Context, env *maintenance.Env, record valueR
 	if strings.TrimSpace(record.Name) == "" {
 		return errors.New("备份记录缺少值名称")
 	}
+	if !isWritableValueType(record.Type) {
+		return fmt.Errorf("备份记录包含不支持的注册表值类型 %d", record.Type)
+	}
+	approvedKey := record.ApprovedKey
+	if approvedKey == "" {
+		approvedKey = expectedApprovedKey(record.Key)
+	}
+	normalizedApproved, ok := normalizeApprovedKey(approvedKey)
+	if !ok || !strings.EqualFold(strings.Trim(normalizedApproved, `\`), strings.Trim(expectedApprovedKey(record.Key), `\`)) {
+		return errors.New("备份记录的 StartupApproved 键与目标不匹配")
+	}
 
 	value := record.regValue()
 	if setter, ok := env.Registry.(typedValueSetter); ok {
@@ -142,7 +153,7 @@ func restoreValueRecord(ctx context.Context, env *maintenance.Env, record valueR
 		return fmt.Errorf("当前注册表实现不支持恢复类型 %d", record.Type)
 	}
 
-	return restoreApproved(env.Registry, hive, record.View, approvedRunKey, record.Name, record.Approved, record.ApprovedPresent)
+	return restoreApproved(env.Registry, hive, record.View, normalizedApproved, record.Name, record.Approved, record.ApprovedPresent)
 }
 
 func restoreShortcutRecord(ctx context.Context, env *maintenance.Env, record shortcutRecord) error {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,7 @@ const (
 	testRunOnceKey    = `Software\Microsoft\Windows\CurrentVersion\RunOnce`
 	testWOWRunKey     = `Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run`
 	testApprovedRun   = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
+	testApprovedRun32 = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32`
 	testApprovedFiles = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder`
 )
 
@@ -90,6 +92,19 @@ func executeAction(t *testing.T, mod maintenance.Module, env *maintenance.Env, i
 		t.Fatal(err)
 	}
 	return report
+}
+
+func setTypedValue(t *testing.T, reg maintenance.RegistryAccess, hive maintenance.Hive, view uint32, path string, value maintenance.RegValue) {
+	t.Helper()
+	setter, ok := reg.(interface {
+		SetRegValue(maintenance.Hive, uint32, string, maintenance.RegValue) error
+	})
+	if !ok {
+		t.Fatal("test registry does not support typed writes")
+	}
+	if err := setter.SetRegValue(hive, view, path, value); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestStartupMeta(t *testing.T) {
@@ -195,7 +210,7 @@ func TestStartupScanEnumeratesSourcesAndStates(t *testing.T) {
 	if err := env.Registry.SetBinary(maintenance.HiveLocalMachine, 0, testApprovedRun, "SystemApp", []byte{3}); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.Registry.SetBinary(maintenance.HiveLocalMachine, 0, testApprovedRun, "LegacyApp", []byte{2}); err != nil {
+	if err := env.Registry.SetBinary(maintenance.HiveLocalMachine, 0, testApprovedRun32, "LegacyApp", []byte{2}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -232,8 +247,8 @@ func TestStartupScanEnumeratesSourcesAndStates(t *testing.T) {
 	}
 
 	once := itemByName(t, result.Items, "OnceApp")
-	if once.State != "unknown" || once.Meta["source"] != "runonce" {
-		t.Fatalf("unexpected OnceApp item: %+v", once)
+	if once.State != "enabled" || once.Meta["source"] != "runonce" {
+		t.Fatalf("missing StartupApproved must mean enabled: %+v", once)
 	}
 
 	system := itemByName(t, result.Items, "SystemApp")
@@ -261,6 +276,118 @@ func TestStartupScanEnumeratesSourcesAndStates(t *testing.T) {
 
 func contains(value, part string) bool {
 	return strings.Contains(value, part)
+}
+
+func TestStartupMissingApprovedValueIsEnabled(t *testing.T) {
+	env, _ := newTestEnv(t)
+	if err := env.Registry.SetString(maintenance.HiveCurrentUser, 0, testRunKey, "NoApproval", `C:\No\approval.exe`); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Registry.SetString(maintenance.HiveCurrentUser, 0, testRunKey, "EmptyApproval", `C:\Empty\approval.exe`); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.Registry.SetBinary(maintenance.HiveCurrentUser, 0, testApprovedRun, "EmptyApproval", []byte{}); err != nil {
+		t.Fatal(err)
+	}
+
+	result := scanResult(t, New(), env)
+	noApproval := itemByName(t, result.Items, "NoApproval")
+	if noApproval.State != "enabled" {
+		t.Fatalf("missing StartupApproved must mean enabled: %+v", noApproval)
+	}
+	emptyApproval := itemByName(t, result.Items, "EmptyApproval")
+	if emptyApproval.State != "unknown" {
+		t.Fatalf("empty StartupApproved must stay unknown: %+v", emptyApproval)
+	}
+}
+
+func TestStartupWOW6432NodeUsesRun32Approval(t *testing.T) {
+	env, _ := newTestEnv(t)
+	if err := env.Registry.SetString(maintenance.HiveLocalMachine, 0, testWOWRunKey, "LegacyApp", `C:\Legacy\app.exe`); err != nil {
+		t.Fatal(err)
+	}
+	approved := []byte{3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	conflicting := []byte{2, 0, 0, 0}
+	if err := env.Registry.SetBinary(maintenance.HiveLocalMachine, 0, testApprovedRun32, "LegacyApp", approved); err != nil {
+		t.Fatal(err)
+	}
+	// A conflicting Run value proves the module reads Run32 for WOW sources.
+	if err := env.Registry.SetBinary(maintenance.HiveLocalMachine, 0, testApprovedRun, "LegacyApp", conflicting); err != nil {
+		t.Fatal(err)
+	}
+	mod := New()
+
+	result := scanResult(t, mod, env)
+	legacy := itemByName(t, result.Items, "LegacyApp")
+	if legacy.State != "disabled" {
+		t.Fatalf("WOW item must read StartupApproved\\Run32: %+v", legacy)
+	}
+	if legacy.Meta["approvedKey"] != testApprovedRun32 {
+		t.Fatalf("WOW item must record Run32: %+v", legacy.Meta)
+	}
+
+	executeAction(t, mod, env, legacy.ID, "disable")
+	if _, err := env.Registry.GetString(maintenance.HiveLocalMachine, 0, testWOWRunKey, "LegacyApp"); !errors.Is(err, winreg.ErrNotExist) {
+		t.Fatalf("WOW Run value must be removed after disable, got %v", err)
+	}
+	disabled := itemByName(t, scanResult(t, mod, env).Items, "LegacyApp")
+	if disabled.State != "disabled" || disabled.Meta["approvedKey"] != testApprovedRun32 {
+		t.Fatalf("backup item must keep the Run32 approval key: %+v", disabled)
+	}
+
+	executeAction(t, mod, env, disabled.ID, "enable")
+	if got, err := env.Registry.GetString(maintenance.HiveLocalMachine, 0, testWOWRunKey, "LegacyApp"); err != nil || got != `C:\Legacy\app.exe` {
+		t.Fatalf("WOW Run value not restored: %q %v", got, err)
+	}
+	if got, err := env.Registry.GetBinary(maintenance.HiveLocalMachine, 0, testApprovedRun32, "LegacyApp"); err != nil || string(got) != string(approved) {
+		t.Fatalf("Run32 approval not restored: %v %v", got, err)
+	}
+	if got, err := env.Registry.GetBinary(maintenance.HiveLocalMachine, 0, testApprovedRun, "LegacyApp"); err != nil || string(got) != string(conflicting) {
+		t.Fatalf("native Run approval must not be touched: %v %v", got, err)
+	}
+}
+
+func TestStartupUnsupportedValueTypeIsNotDisabled(t *testing.T) {
+	env, store := newTestEnv(t)
+	// REG_LINK (6) is a valid registry type but cannot be written back by
+	// WindowsRegistry.SetRegValue, so the item must not be disabled.
+	setTypedValue(t, env.Registry, maintenance.HiveCurrentUser, 0, testRunKey, maintenance.RegValue{
+		Name:   "Odd",
+		Type:   6,
+		Binary: []byte{1, 2, 3},
+	})
+	mod := New()
+	item := itemByName(t, scanResult(t, mod, env).Items, "Odd")
+
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "startup.items", ItemIDs: []string{item.ID}, Action: "disable",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Affected != 0 || len(report.Errors) == 0 {
+		t.Fatalf("unsupported type must be rejected before deletion: %+v", report)
+	}
+	values, err := env.Registry.Values(maintenance.HiveCurrentUser, 0, testRunKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, value := range values {
+		if value.Name == "Odd" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("unsupported value must still exist: %+v", values)
+	}
+	backups, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("unsupported type must not create a backup: %+v", backups)
+	}
 }
 
 func TestStartupFolderDisableAndEnableRestoresFile(t *testing.T) {
@@ -317,6 +444,26 @@ func (s failingBackupStore) Load(string) (maintenance.Backup, maintenance.Manife
 }
 func (s failingBackupStore) LoadFile(string, string) ([]byte, error) { return nil, s.err }
 func (s failingBackupStore) Prune(time.Time, int) error              { return nil }
+
+// failListAfterStore lets the initial scan list backups but fails the list used
+// by delete, simulating a partial delete where the active item was disabled but
+// its backup could not be removed.
+type failListAfterStore struct {
+	maintenance.BackupStore
+	mu        sync.Mutex
+	calls     int
+	failAfter int
+}
+
+func (s *failListAfterStore) List() ([]maintenance.Backup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if s.calls > s.failAfter {
+		return nil, errors.New("list failed")
+	}
+	return s.BackupStore.List()
+}
 
 func TestStartupDisableBackupFailureDoesNotMutate(t *testing.T) {
 	env, _ := newTestEnv(t)
@@ -477,6 +624,36 @@ func TestStartupDeleteActiveItemDisablesAndDropsBackup(t *testing.T) {
 	}
 	if result := scanResult(t, mod, env); len(result.Items) != 0 {
 		t.Fatalf("deleted item must disappear: %+v", result)
+	}
+}
+
+func TestStartupDeletePartialFailureStillCountsActiveItem(t *testing.T) {
+	env, store := newTestEnv(t)
+	env.Backups = &failListAfterStore{BackupStore: store, failAfter: 1}
+	if err := env.Registry.SetString(maintenance.HiveCurrentUser, 0, testRunKey, "Example", `C:\Apps\example.exe`); err != nil {
+		t.Fatal(err)
+	}
+	mod := New()
+	item := scanResult(t, mod, env).Items[0]
+
+	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "startup.items", ItemIDs: []string{item.ID}, Action: "delete",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Affected != 1 || len(report.Errors) == 0 {
+		t.Fatalf("active item disabled before backup removal failure must count as affected: %+v", report)
+	}
+	if _, err := env.Registry.GetString(maintenance.HiveCurrentUser, 0, testRunKey, "Example"); !errors.Is(err, winreg.ErrNotExist) {
+		t.Fatalf("active item must still be disabled: %v", err)
+	}
+	backups, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 1 {
+		t.Fatalf("failed backup removal must leave the backup in place: %+v", backups)
 	}
 }
 
@@ -644,6 +821,11 @@ func TestStartupSystemItemRequiresAdmin(t *testing.T) {
 	user := itemByName(t, result.Items, "UserApp")
 	if !system.RequiresAdmin || user.RequiresAdmin {
 		t.Fatalf("unexpected admin flags: system=%v user=%v", system.RequiresAdmin, user.RequiresAdmin)
+	}
+	if _, err := mod.Preview(context.Background(), env, maintenance.ExecuteRequest{
+		ModuleID: "startup.items", ItemIDs: []string{system.ID}, Action: "disable",
+	}); err == nil {
+		t.Fatal("preview must not offer an admin item when running non-elevated")
 	}
 
 	report, err := mod.Execute(context.Background(), env, maintenance.ExecuteRequest{

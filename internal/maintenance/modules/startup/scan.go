@@ -27,6 +27,7 @@ type scanEntry struct {
 	valueType       uint32
 	command         string
 	filePath        string
+	approvedKey     string
 	approved        []byte
 	approvedPresent bool
 	backupID        string
@@ -96,7 +97,7 @@ func scanEntries(ctx context.Context, env *maintenance.Env) ([]scanEntry, []stri
 			if value.Name == "" {
 				continue
 			}
-			approved, present := readApprovedForScan(env.Registry, source.Hive, source.View, approvedRunKey, value.Name)
+			approved, present := readApprovedForScan(env.Registry, source.Hive, source.View, source.ApprovedKey, value.Name)
 			active = append(active, buildValueEntry(source, value, approved, present))
 		}
 	}
@@ -173,13 +174,14 @@ func buildValueEntry(source registrySource, value maintenance.RegValue, approved
 	displayPath := fmt.Sprintf(`%s\%s\%s`, source.Hive, source.Key, value.Name)
 	detail := fmt.Sprintf("来源：%s；命令：%s；状态：%s", source.Label, command, stateLabel(state))
 	meta := map[string]string{
-		"source":  source.Source,
-		"hive":    string(source.Hive),
-		"view":    strconv.FormatUint(uint64(source.View), 10),
-		"key":     source.Key,
-		"value":   value.Name,
-		"command": command,
-		"scope":   scopeLabel(source.RequiresAdmin),
+		"source":      source.Source,
+		"hive":        string(source.Hive),
+		"view":        strconv.FormatUint(uint64(source.View), 10),
+		"key":         source.Key,
+		"value":       value.Name,
+		"command":     command,
+		"scope":       scopeLabel(source.RequiresAdmin),
+		"approvedKey": source.ApprovedKey,
 	}
 	return scanEntry{
 		item: maintenance.Item{
@@ -200,6 +202,7 @@ func buildValueEntry(source registrySource, value maintenance.RegValue, approved
 		name:            value.Name,
 		valueType:       value.Type,
 		command:         command,
+		approvedKey:     source.ApprovedKey,
 		approved:        approved,
 		approvedPresent: approvedPresent,
 		active:          true,
@@ -335,21 +338,31 @@ func backupValueEntry(env *maintenance.Env, backup maintenance.Backup, index int
 	if !valueRecordMatches(record, item) {
 		return unknownBackupEntryWithID(env, backup, index, item, id, "备份记录与清单不一致，无法启用")
 	}
+	approvedKey := record.ApprovedKey
+	if approvedKey == "" {
+		approvedKey = expectedApprovedKey(record.Key)
+	}
+	normalizedApproved, ok := normalizeApprovedKey(approvedKey)
+	if !ok || !strings.EqualFold(strings.Trim(normalizedApproved, `\`), strings.Trim(expectedApprovedKey(record.Key), `\`)) {
+		return unknownBackupEntryWithID(env, backup, index, item, id, "备份记录的 StartupApproved 键与目标不匹配，无法启用")
+	}
+	approvedKey = normalizedApproved
 
 	hive := maintenance.Hive(record.Hive)
 	command := commandOf(record.regValue())
 	displayPath := fmt.Sprintf(`%s\%s\%s`, record.Hive, record.Key, record.Name)
 	detail := fmt.Sprintf("由 TrashCleanup 于 %s 禁用；命令：%s；备份：%s", formatBackupTime(backup), command, backup.ID)
 	meta := map[string]string{
-		"source":     sourceForRunKey(record.Key),
-		"hive":       record.Hive,
-		"view":       strconv.FormatUint(uint64(record.View), 10),
-		"key":        record.Key,
-		"value":      record.Name,
-		"command":    command,
-		"scope":      scopeLabel(requiresAdminForHive(hive)),
-		"backupId":   backup.ID,
-		"backupItem": strconv.Itoa(index),
+		"source":      sourceForRunKey(record.Key),
+		"hive":        record.Hive,
+		"view":        strconv.FormatUint(uint64(record.View), 10),
+		"key":         record.Key,
+		"value":       record.Name,
+		"command":     command,
+		"scope":       scopeLabel(requiresAdminForHive(hive)),
+		"approvedKey": approvedKey,
+		"backupId":    backup.ID,
+		"backupItem":  strconv.Itoa(index),
 	}
 	return scanEntry{
 		item: maintenance.Item{
@@ -370,6 +383,7 @@ func backupValueEntry(env *maintenance.Env, backup maintenance.Backup, index int
 		name:            record.Name,
 		valueType:       record.Type,
 		command:         command,
+		approvedKey:     approvedKey,
 		approved:        append([]byte{}, record.Approved...),
 		approvedPresent: record.ApprovedPresent,
 		backupID:        backup.ID,

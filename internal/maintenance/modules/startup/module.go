@@ -38,6 +38,7 @@ const (
 	wowRunOnceKey = `Software\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce`
 
 	approvedRunKey    = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
+	approvedRun32Key  = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32`
 	approvedFolderKey = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder`
 
 	// Registry value types stored in a startup backup record.
@@ -105,18 +106,21 @@ type registrySource struct {
 	Hive          maintenance.Hive
 	View          uint32
 	Key           string
+	ApprovedKey   string
 	RequiresAdmin bool
 }
 
-// registrySources returns every registry location the module manages.
+// registrySources returns every registry location the module manages. Windows
+// keeps 32-bit/WOW6432Node approvals under StartupApproved\Run32 rather than
+// StartupApproved\Run, so the approval key is tracked per source.
 func registrySources() []registrySource {
 	return []registrySource{
-		{sourceRun, "HKCU Run", maintenance.HiveCurrentUser, 0, runKey, false},
-		{sourceRunOnce, "HKCU RunOnce", maintenance.HiveCurrentUser, 0, runOnceKey, false},
-		{sourceRun, "HKLM Run", maintenance.HiveLocalMachine, 0, runKey, true},
-		{sourceRunOnce, "HKLM RunOnce", maintenance.HiveLocalMachine, 0, runOnceKey, true},
-		{sourceRun, "HKLM WOW6432Node Run", maintenance.HiveLocalMachine, 0, wowRunKey, true},
-		{sourceRunOnce, "HKLM WOW6432Node RunOnce", maintenance.HiveLocalMachine, 0, wowRunOnceKey, true},
+		{sourceRun, "HKCU Run", maintenance.HiveCurrentUser, 0, runKey, approvedRunKey, false},
+		{sourceRunOnce, "HKCU RunOnce", maintenance.HiveCurrentUser, 0, runOnceKey, approvedRunKey, false},
+		{sourceRun, "HKLM Run", maintenance.HiveLocalMachine, 0, runKey, approvedRunKey, true},
+		{sourceRunOnce, "HKLM RunOnce", maintenance.HiveLocalMachine, 0, runOnceKey, approvedRunKey, true},
+		{sourceRun, "HKLM WOW6432Node Run", maintenance.HiveLocalMachine, 0, wowRunKey, approvedRun32Key, true},
+		{sourceRunOnce, "HKLM WOW6432Node RunOnce", maintenance.HiveLocalMachine, 0, wowRunOnceKey, approvedRun32Key, true},
 	}
 }
 
@@ -188,6 +192,7 @@ type valueRecord struct {
 	DWORD           uint32   `json:"dword,omitempty"`
 	QWORD           uint64   `json:"qword,omitempty"`
 	Binary          []byte   `json:"binary,omitempty"`
+	ApprovedKey     string   `json:"approvedKey,omitempty"`
 	Approved        []byte   `json:"approved,omitempty"`
 	ApprovedPresent bool     `json:"approvedPresent"`
 }
@@ -266,7 +271,12 @@ func isOurKind(kind string) bool {
 }
 
 func classifyApproved(approved []byte, present bool) string {
-	if !present || len(approved) == 0 {
+	if !present {
+		// Windows treats a missing StartupApproved value as enabled; only
+		// present-but-unparseable bytes are unknown.
+		return stateEnabled
+	}
+	if len(approved) == 0 {
 		return stateUnknown
 	}
 	switch approved[0] {
@@ -332,6 +342,41 @@ func isAllowedRunKey(hive maintenance.Hive, key string) bool {
 		}
 	}
 	return false
+}
+
+func isWOWRunKey(key string) bool {
+	normalized := strings.ToLower(strings.Trim(key, `\`))
+	return normalized == strings.ToLower(strings.Trim(wowRunKey, `\`)) ||
+		normalized == strings.ToLower(strings.Trim(wowRunOnceKey, `\`))
+}
+
+// expectedApprovedKey returns the StartupApproved key Windows uses for a Run
+// key. 32-bit/WOW6432Node entries use Run32; native entries use Run.
+func expectedApprovedKey(key string) string {
+	if isWOWRunKey(key) {
+		return approvedRun32Key
+	}
+	return approvedRunKey
+}
+
+func normalizeApprovedKey(key string) (string, bool) {
+	trimmed := strings.Trim(key, `\`)
+	if strings.EqualFold(trimmed, strings.Trim(approvedRunKey, `\`)) {
+		return approvedRunKey, true
+	}
+	if strings.EqualFold(trimmed, strings.Trim(approvedRun32Key, `\`)) {
+		return approvedRun32Key, true
+	}
+	return "", false
+}
+
+func isWritableValueType(valueType uint32) bool {
+	switch valueType {
+	case regTypeString, regTypeExpandString, regTypeBinary, regTypeDWORD, regTypeMultiString, regTypeQWORD:
+		return true
+	default:
+		return false
+	}
 }
 
 func isRegistryNotExist(err error) bool {

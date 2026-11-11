@@ -331,6 +331,43 @@ func TestLoadFileRejectsCrossBackupSwap(t *testing.T) {
 	}
 }
 
+func TestBackupStoreRemoveDeletesOnlyRequestedBackup(t *testing.T) {
+	store, err := NewFileBackupStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := store.Create("m", "d", map[string][]byte{"a.json": []byte("a")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := store.Create("m", "d", map[string][]byte{"b.json": []byte("b")}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Remove(a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.Dir); !os.IsNotExist(err) {
+		t.Fatalf("removed backup directory must be gone, stat err = %v", err)
+	}
+	if _, err := os.Stat(b.Dir); err != nil {
+		t.Fatalf("unrelated backup must remain: %v", err)
+	}
+	list, err := store.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].ID != b.ID {
+		t.Fatalf("unexpected remaining backups: %+v", list)
+	}
+	if err := store.Remove("../evil"); err == nil {
+		t.Fatal("Remove must reject path traversal IDs")
+	}
+	if err := store.Remove(a.ID); err != nil {
+		t.Fatalf("removing an absent backup must be a no-op: %v", err)
+	}
+}
+
 // makeJunction creates a directory junction (mount point) using mklink /J,
 // which does not require elevation unlike symbolic links.
 func makeJunction(link, target string) error {

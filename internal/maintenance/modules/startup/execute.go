@@ -125,11 +125,16 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 				report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: id, Reason: reasonItemNotFound})
 				continue
 			}
-			backupID, err := deleteEntry(ctx, env, entry)
+			backupID, mutated, err := deleteEntry(ctx, env, entry)
 			if backupID != "" {
 				setReportBackup(&report, backupID)
 			}
 			if err != nil {
+				if mutated {
+					// The active item was disabled even though its backup could
+					// not be removed; report it as affected and surface the error.
+					report.Affected++
+				}
 				handleExecutionError(&report, ctx, entry, err)
 				continue
 			}
@@ -209,6 +214,9 @@ func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenan
 	backupDirs := make([]string, 0, len(requested))
 	seenDirs := map[string]bool{}
 	for _, entry := range requested {
+		if entry.item.RequiresAdmin && !env.IsAdmin {
+			continue
+		}
 		switch req.Action {
 		case actionDisable:
 			if !entry.active {
@@ -303,7 +311,18 @@ func disableValue(env *maintenance.Env, entry scanEntry) (maintenance.Backup, er
 	if !found {
 		return maintenance.Backup{}, errItemGone
 	}
-	approved, approvedPresent, err := readApprovedStrict(env.Registry, entry.hive, entry.view, approvedRunKey, entry.name)
+	if !isWritableValueType(value.Type) {
+		return maintenance.Backup{}, fmt.Errorf("启动项: 不支持备份并恢复的注册表值类型 %d", value.Type)
+	}
+	approvedKey := entry.approvedKey
+	if approvedKey == "" {
+		approvedKey = expectedApprovedKey(entry.key)
+	}
+	normalizedApproved, ok := normalizeApprovedKey(approvedKey)
+	if !ok || !strings.EqualFold(strings.Trim(normalizedApproved, `\`), strings.Trim(expectedApprovedKey(entry.key), `\`)) {
+		return maintenance.Backup{}, errors.New("启动项: StartupApproved 键与目标不匹配")
+	}
+	approved, approvedPresent, err := readApprovedStrict(env.Registry, entry.hive, entry.view, normalizedApproved, entry.name)
 	if err != nil {
 		return maintenance.Backup{}, fmt.Errorf("读取 StartupApproved 失败: %w", err)
 	}
@@ -319,6 +338,7 @@ func disableValue(env *maintenance.Env, entry scanEntry) (maintenance.Backup, er
 		DWORD:           value.DWORD,
 		QWORD:           value.QWORD,
 		Binary:          append([]byte{}, value.Binary...),
+		ApprovedKey:     normalizedApproved,
 		Approved:        approved,
 		ApprovedPresent: approvedPresent,
 	}
@@ -457,21 +477,26 @@ func findManifestItem(manifest maintenance.Manifest, kind, file, id string) (mai
 	return maintenance.ManifestItem{}, false
 }
 
-func deleteEntry(ctx context.Context, env *maintenance.Env, entry scanEntry) (string, error) {
+func deleteEntry(ctx context.Context, env *maintenance.Env, entry scanEntry) (string, bool, error) {
 	fallback := maintenance.Backup{ID: entry.backupID, Dir: entry.backupDir, ModuleID: moduleID}
 	if entry.active {
 		backup, err := disableEntry(ctx, env, entry)
 		if err != nil {
-			return backup.ID, err
+			return backup.ID, false, err
 		}
 		fallback = backup
-	} else if entry.backupID == "" {
-		return "", errItemGone
+		if err := removeBackupsForItem(env, entry.item.ID, fallback); err != nil {
+			return fallback.ID, true, err
+		}
+		return fallback.ID, true, nil
+	}
+	if entry.backupID == "" {
+		return "", false, errItemGone
 	}
 	if err := removeBackupsForItem(env, entry.item.ID, fallback); err != nil {
-		return fallback.ID, err
+		return fallback.ID, false, err
 	}
-	return fallback.ID, nil
+	return fallback.ID, true, nil
 }
 
 func removeBackupsForItem(env *maintenance.Env, itemID string, fallback maintenance.Backup) error {
@@ -513,9 +538,18 @@ func removeBackupsForItem(env *maintenance.Env, itemID string, fallback maintena
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	remover, hasRemover := env.Backups.(backupRemover)
 	var errs []error
 	for _, id := range ids {
 		backup := toRemove[id]
+		if hasRemover {
+			if err := remover.Remove(id); err != nil {
+				errs = append(errs, fmt.Errorf("启动项: 删除备份 %s 失败: %w", id, err))
+			}
+			continue
+		}
+		// BackupStore has no removal API; fall back to the store-provided
+		// directory, but only when its basename matches the backup ID.
 		if backup.Dir == "" || filepath.Base(backup.Dir) != backup.ID {
 			errs = append(errs, fmt.Errorf("启动项: 备份 %s 的目录无效，已跳过", id))
 			continue
@@ -525,4 +559,10 @@ func removeBackupsForItem(env *maintenance.Env, itemID string, fallback maintena
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// backupRemover is implemented by FileBackupStore to remove a backup through a
+// root-confined, ID-validated API instead of deleting an arbitrary directory.
+type backupRemover interface {
+	Remove(id string) error
 }
