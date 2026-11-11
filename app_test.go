@@ -386,8 +386,18 @@ func TestAppInitMaintenanceWiresServiceAndBackups(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(modules) != 0 {
-		t.Fatalf("this task registers no modules, got %+v", modules)
+	wantModules := []string{
+		"system.deliveryoptimization",
+		"system.storecache",
+		"system.fontcache",
+	}
+	if len(modules) != len(wantModules) {
+		t.Fatalf("unexpected module count: got %+v", modules)
+	}
+	for i, id := range wantModules {
+		if modules[i].ID != id {
+			t.Fatalf("module %d = %q, want %q", i, modules[i].ID, id)
+		}
 	}
 	backups, err := app.ListBackups()
 	if err != nil {
