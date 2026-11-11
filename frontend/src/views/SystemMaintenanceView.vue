@@ -24,6 +24,8 @@ const selection = ref<Record<string, Set<string>>>({});
 const emptySelection = new Set<string>();
 const showAllScanConfirm = ref(false);
 const showConfirm = ref(false);
+const previewing = ref(false);
+const previewingModuleId = ref("");
 const executing = ref(false);
 const executingModuleId = ref("");
 const activeMeta = ref<maintenance.Meta | null>(null);
@@ -33,16 +35,26 @@ const previewText = ref("");
 const acknowledged = ref(false);
 const confirmError = ref("");
 
-const groupedModules = computed(() =>
-  groupOrder
-    .map((id) => ({
-      id,
-      label: groupLabels[id] ?? id,
-      modules: store.modules.filter((module) => module.group === id),
-    }))
-    .filter((group) => group.modules.length > 0),
-);
-const busy = computed(() => store.scanning || executing.value);
+// Every preview request gets a token so a late response from an older request
+// can never overwrite or close a newer confirmation dialog.
+let previewToken = 0;
+
+const groupedModules = computed(() => {
+  const groups = groupOrder.map((id) => ({
+    id,
+    label: groupLabels[id] ?? id,
+    modules: store.modules.filter((module) => module.group === id),
+  }));
+  // Never hide a module because its group is newer than this page knows
+  // about; show unknown groups in an explicit fallback bucket instead.
+  const knownGroups = new Set(groupOrder);
+  const otherModules = store.modules.filter((module) => !knownGroups.has(module.group));
+  if (otherModules.length) {
+    groups.push({ id: "other", label: "其他", modules: otherModules });
+  }
+  return groups.filter((group) => group.modules.length > 0);
+});
+const busy = computed(() => store.scanning || previewing.value || executing.value);
 const showProgress = computed(() => store.scanning || store.progress !== null || executing.value);
 const canCancel = computed(() => {
   if (store.scanning) return true;
@@ -139,7 +151,7 @@ function toggleAll(moduleId: string) {
 }
 
 async function runScan(moduleIds: string[]) {
-  if (store.scanning) return;
+  if (store.scanning || previewing.value) return;
   selection.value = {};
   await store.scan(moduleIds);
   syncSelection();
@@ -167,7 +179,7 @@ async function elevate() {
 }
 
 async function requestExecute(meta: maintenance.Meta, action: string) {
-  if (executing.value) return;
+  if (previewing.value || executing.value) return;
   if (meta.requiresAdmin && !appStore.admin) {
     store.error = "此模块需要管理员权限，请先提权。";
     return;
@@ -181,24 +193,41 @@ async function requestExecute(meta: maintenance.Meta, action: string) {
   if (!itemIds.length) return;
 
   const actionSpec = (meta.actions ?? []).find((candidate) => candidate.name === action);
-  activeMeta.value = meta;
-  activeActionLabel.value = actionSpec?.label ?? action;
-  activeRequest.value = {
+  const request = {
     moduleId: meta.id,
     itemIds,
     action,
     options: {},
   } as maintenance.ExecuteRequest;
-  previewText.value = "";
+  const token = ++previewToken;
+
+  previewing.value = true;
+  previewingModuleId.value = meta.id;
   confirmError.value = "";
   acknowledged.value = false;
   try {
-    previewText.value = await store.preview(activeRequest.value);
+    const text = await store.preview(request);
+    // A newer request (or a closed flow) supersedes this one.
+    if (token !== previewToken) return;
+    activeMeta.value = meta;
+    activeActionLabel.value = actionSpec?.label ?? action;
+    activeRequest.value = request;
+    previewText.value = text;
     showConfirm.value = true;
   } catch {
+    // Only the current request may clear the dialog; a late failure from an
+    // older preview must not close a newer one.
+    if (token !== previewToken) return;
     activeMeta.value = null;
+    activeActionLabel.value = "";
     activeRequest.value = null;
+    previewText.value = "";
     showConfirm.value = false;
+  } finally {
+    if (token === previewToken) {
+      previewing.value = false;
+      previewingModuleId.value = "";
+    }
   }
 }
 
@@ -297,6 +326,9 @@ function skipReason(reason: string) {
     <div v-if="store.lastScan?.canceled" class="banner warning">
       扫描已取消，结果可能不完整。
     </div>
+    <div v-if="previewing" class="banner">
+      <p><Loader2 class="spin" :size="14" /> 正在生成预览，请稍候...</p>
+    </div>
 
     <div v-if="showProgress" class="banner">
       <p class="ellipsis">{{ progressText }}</p>
@@ -335,6 +367,8 @@ function skipReason(reason: string) {
             :selected="selection[meta.id] ?? emptySelection"
             :is-admin="appStore.admin"
             :busy="executingModuleId === meta.id"
+            :previewing="previewingModuleId === meta.id"
+            :locked="busy"
             :scanning="store.scanning"
             @toggle-item="(itemId) => toggleItem(meta.id, itemId)"
             @toggle-all="toggleAll(meta.id)"

@@ -10,6 +10,8 @@ const props = defineProps<{
   selected: Set<string>;
   isAdmin: boolean;
   busy: boolean;
+  previewing: boolean;
+  locked: boolean;
   scanning: boolean;
 }>();
 
@@ -35,11 +37,13 @@ const executeDisabled = computed(
   () =>
     !selectedItems.value.length ||
     props.busy ||
+    props.previewing ||
+    props.locked ||
     !props.result?.available ||
     (props.meta.requiresAdmin && !props.isAdmin),
 );
 const footerHint = computed(() => {
-  if (!items.value.length) return "";
+  if (!items.value.length || props.previewing) return "";
   if (props.result && !props.result.available) return "模块当前不可用。";
   if (props.meta.requiresAdmin && !props.isAdmin) return "此模块需要管理员权限，执行前请先提权。";
   if (!selectedItems.value.length) return "请勾选要处理的条目。";
@@ -181,7 +185,7 @@ function stateLabel(state: string) {
           :disabled="executeDisabled"
           @click="emit('execute', action.name)"
         >
-          {{ busy ? "正在执行..." : action.label }}
+          {{ previewing ? "正在生成预览..." : busy ? "正在执行..." : action.label }}
         </button>
       </div>
     </div>
