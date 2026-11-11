@@ -109,7 +109,7 @@ func (m module) Scan(ctx context.Context, env *maintenance.Env, opts maintenance
 			Risk:              maintenance.RiskHigh,
 			RequiresAdmin:     true,
 			State:             "ready",
-			SelectedByDefault: size > 0,
+			SelectedByDefault: false,
 		}
 		result.Items = append(result.Items, item)
 		result.Bytes += size
@@ -161,6 +161,23 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 		return report, errors.New("以前的 Windows 安装: 请求不包含本次扫描的条目")
 	}
 
+	// RunVolumeCleanup silently skips a handler whose VolumeCaches subkey is
+	// absent, so cleanmgr would exit 0 without doing anything. Detect that
+	// before touching the registry flags or running the command.
+	missing, handlerErr := missingHandlers(env.VolumeCaches, cleanupHandlers)
+	if handlerErr != nil {
+		report.Errors = append(report.Errors, handlerErr.Error())
+		return report, handlerErr
+	}
+	if len(missing) > 0 {
+		failure := fmt.Errorf(
+			"以前的 Windows 安装: 磁盘清理缺少处理器 %s，请打开 Windows 磁盘清理（cleanmgr）确认该处理器可用",
+			strings.Join(missing, "、"),
+		)
+		report.Errors = append(report.Errors, failure.Error())
+		return report, failure
+	}
+
 	// Revalidate every selected folder and remember its current size. Nothing
 	// runs when a selected folder disappeared or is no longer a plain
 	// directory.
@@ -191,25 +208,57 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 	}
 
 	var freed int64
+	var affected int64
+	var remaining []string
+	unverified := false
 	for _, target := range before {
 		after, exists, sizeErr := folderSize(ctx, target.path)
 		if sizeErr != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("统计目录 %q 清理后大小失败: %v", target.path, sizeErr))
+			unverified = true
 			continue
-		}
-		if !exists {
-			after = 0
 		}
 		delta := target.size - after
 		if delta < 0 {
 			delta = 0
 		}
 		freed += delta
+		if exists {
+			remaining = append(remaining, target.path)
+			report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: itemID(target.path), Reason: "still_present"})
+			logResult(env, target.path, delta, "skipped", "目录仍然存在")
+			continue
+		}
+		affected++
 		logResult(env, target.path, delta, "deleted", "")
 	}
 
 	report.FreedBytes = freed
-	report.Affected = int64(len(before))
+	report.Affected = affected
+	if len(remaining) > 0 || unverified || freed == 0 {
+		const hint = "cleanmgr 未删除所选目录，请打开 Windows 磁盘清理（cleanmgr）检查“以前的 Windows 安装”“临时安装文件”“安装日志文件”处理器后重试。"
+		report.RestoreHint = hint
+		var failure error
+		switch {
+		case len(remaining) > 0:
+			failure = fmt.Errorf("以前的 Windows 安装: 清理后以下目录仍然存在：%s。%s", strings.Join(remaining, "；"), hint)
+		case unverified:
+			failure = fmt.Errorf("以前的 Windows 安装: 无法确认清理结果。%s", hint)
+		default:
+			failure = fmt.Errorf("以前的 Windows 安装: 清理后未释放任何空间。%s", hint)
+		}
+		report.Errors = append(report.Errors, failure.Error())
+		if progress != nil {
+			progress(maintenance.Progress{
+				ScannedItems: affected,
+				ScannedBytes: freed,
+				CurrentItem:  "以前的 Windows 安装",
+				Message:      "Windows 磁盘清理未完成，请打开 Windows 磁盘清理检查",
+			})
+		}
+		return report, failure
+	}
+
 	if progress != nil {
 		progress(maintenance.Progress{
 			ScannedItems: report.Affected,
@@ -249,6 +298,7 @@ func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenan
 	lines := []string{
 		"将打开 Windows 磁盘清理处理器清理以前的 Windows 安装/临时安装文件。",
 		"处理器：Previous Installations、Temporary Setup Files、Setup Log Files",
+		"处理器按类别清理，可能同时删除其他位置的相关升级残留文件。",
 		"目标目录：",
 	}
 	for _, path := range order {
@@ -319,6 +369,28 @@ func selectPaths(ids []string, known map[string]string, report *maintenance.Repo
 		selected = append(selected, path)
 	}
 	return selected
+}
+
+// missingHandlers returns the required cleanmgr handlers whose VolumeCaches
+// subkey is absent. Presence must be checked through Keys: Get only reports the
+// StateFlags value for the store's bound sageset, which is normally absent
+// before the first run even when the handler itself exists.
+func missingHandlers(store maintenance.VolumeCacheStore, handlers []maintenance.CleanmgrHandler) ([]string, error) {
+	keys, err := store.Keys()
+	if err != nil {
+		return nil, fmt.Errorf("枚举磁盘清理处理器失败: %w", err)
+	}
+	present := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		present[key] = true
+	}
+	var missing []string
+	for _, handler := range handlers {
+		if !present[string(handler)] {
+			missing = append(missing, string(handler))
+		}
+	}
+	return missing, nil
 }
 
 // folderSize returns the total size of regular files under root, whether root
