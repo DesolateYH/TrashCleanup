@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows/registry"
@@ -31,11 +32,17 @@ const (
 	// that sageset.
 	volumeCachesRegistryPath = `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches`
 
-	// defaultCleanmgrSageset is the private sageset Windows.old and upgrade
-	// leftover cleanup use. RunVolumeCleanup rebinds stores that support it, so
-	// callers may choose another ID.
-	defaultCleanmgrSageset uint32 = 4242
+	// DefaultCleanmgrSageset is the cleanmgr sageset shared by the maintenance
+	// modules that run handler cleanups. RunVolumeCleanup rebinds stores that
+	// support it, so callers may choose another ID.
+	DefaultCleanmgrSageset uint32 = 4242
 )
+
+// volumeCleanupMu serializes RunVolumeCleanup calls. Every run snapshots, sets
+// and restores StateFlags values for a fixed sageset; two interleaved runs would
+// overwrite each other's saved flags and selector state. The lock is held only
+// for the snapshot/set/run/restore sequence.
+var volumeCleanupMu sync.Mutex
 
 // sagesetStore is implemented by registry-backed VolumeCacheStore values,
 // whose key space is per sageset (StateFlags<sagesetID>). RunVolumeCleanup asks
@@ -61,6 +68,11 @@ func RunVolumeCleanup(ctx context.Context, runner CommandRunner, store VolumeCac
 	if bound, ok := store.(sagesetStore); ok {
 		store = bound.withSageset(sagesetID)
 	}
+
+	// Serialize the whole snapshot/set/run/restore sequence: concurrent runs
+	// share the same sageset and would otherwise clobber each other's flags.
+	volumeCleanupMu.Lock()
+	defer volumeCleanupMu.Unlock()
 
 	keys, err := store.Keys()
 	if err != nil {
@@ -145,7 +157,7 @@ type windowsVolumeCacheStore struct {
 // HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\VolumeCaches.
 // RunVolumeCleanup rebinds it to the sageset it runs with.
 func NewWindowsVolumeCacheStore() VolumeCacheStore {
-	return &windowsVolumeCacheStore{sagesetID: defaultCleanmgrSageset}
+	return &windowsVolumeCacheStore{sagesetID: DefaultCleanmgrSageset}
 }
 
 func (s *windowsVolumeCacheStore) withSageset(sagesetID uint32) VolumeCacheStore {

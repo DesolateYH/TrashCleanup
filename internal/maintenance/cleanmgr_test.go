@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -263,5 +265,85 @@ func TestCleanmgrHandlerNamesMatchVolumeCachesKeys(t *testing.T) {
 		if string(handler) != want {
 			t.Fatalf("handler = %q, want %q", handler, want)
 		}
+	}
+}
+
+func TestDefaultCleanmgrSagesetIsShared(t *testing.T) {
+	if DefaultCleanmgrSageset != 4242 {
+		t.Fatalf("DefaultCleanmgrSageset = %d, want 4242", DefaultCleanmgrSageset)
+	}
+	store, ok := NewWindowsVolumeCacheStore().(*windowsVolumeCacheStore)
+	if !ok {
+		t.Fatalf("unexpected store type %T", NewWindowsVolumeCacheStore())
+	}
+	if got, want := store.valueName(), "StateFlags4242"; got != want {
+		t.Fatalf("default store value name = %q, want %q", got, want)
+	}
+}
+
+// signalingStore reports the first Keys call so a test can tell whether a
+// second cleanup got past the shared run lock.
+type signalingStore struct {
+	*memoryVolumeStore
+	keysCalled chan struct{}
+	once       sync.Once
+}
+
+func (s *signalingStore) Keys() ([]string, error) {
+	s.once.Do(func() { close(s.keysCalled) })
+	return s.memoryVolumeStore.Keys()
+}
+
+func TestRunVolumeCleanupSerializesRuns(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	runner := &fakeRunner{onRun: func() {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+	}}
+
+	first := newMemoryVolumeStore(map[string]uint32{
+		"Previous Installations": 0,
+	})
+	secondStarted := make(chan struct{})
+	second := &signalingStore{
+		memoryVolumeStore: newMemoryVolumeStore(map[string]uint32{
+			"Previous Installations": 0,
+		}),
+		keysCalled: secondStarted,
+	}
+
+	errc := make(chan error, 2)
+	go func() {
+		errc <- RunVolumeCleanup(context.Background(), runner, first, 4242, []CleanmgrHandler{HandlerPreviousInstallations})
+	}()
+	<-entered
+
+	go func() {
+		errc <- RunVolumeCleanup(context.Background(), runner, second, 4242, []CleanmgrHandler{HandlerPreviousInstallations})
+	}()
+
+	select {
+	case <-secondStarted:
+		t.Fatal("second cleanup started while the first was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(release)
+	for i := 0; i < 2; i++ {
+		select {
+		case err := <-errc:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("cleanup did not finish")
+		}
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("cleanmgr runs = %d, want 2", got)
 	}
 }

@@ -20,10 +20,6 @@ import (
 const (
 	moduleID    = "system.windowsold"
 	actionClean = "clean"
-
-	// cleanupSageset is the private cleanmgr sageset used for this cleanup.
-	// RunVolumeCleanup restores every StateFlags value it changes.
-	cleanupSageset uint32 = 4242
 )
 
 // fixedFolders are the only paths this module ever scans. Any other name,
@@ -198,7 +194,7 @@ func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenan
 		before = append(before, scannedTarget{path: path, size: size})
 	}
 
-	if cleanupErr := maintenance.RunVolumeCleanup(ctx, env.Runner, env.VolumeCaches, cleanupSageset, cleanupHandlers); cleanupErr != nil {
+	if cleanupErr := maintenance.RunVolumeCleanup(ctx, env.Runner, env.VolumeCaches, maintenance.DefaultCleanmgrSageset, cleanupHandlers); cleanupErr != nil {
 		failure := fmt.Errorf("清理以前的 Windows 安装失败: %w", cleanupErr)
 		report.Errors = append(report.Errors, failure.Error())
 		for _, target := range before {
