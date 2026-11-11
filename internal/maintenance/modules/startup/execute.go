@@ -1,0 +1,528 @@
+package startup
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"trashcleanup/internal/maintenance"
+)
+
+// Execute disables, enables, or permanently deletes the selected startup
+// items. Disable always writes and verifies a backup before touching the Run
+// value or shortcut; a backup failure leaves the item untouched.
+func (m module) Execute(ctx context.Context, env *maintenance.Env, req maintenance.ExecuteRequest, progress func(maintenance.Progress)) (report maintenance.Report, err error) {
+	start := time.Now()
+	report = maintenance.Report{
+		ModuleID:    moduleID,
+		Action:      req.Action,
+		Warnings:    []string{},
+		Skipped:     []maintenance.SkippedItem{},
+		Errors:      []string{},
+		RestoreHint: "禁用后可随时在启动项页点击“启用”恢复；备份会保留在“备份”页中。",
+	}
+	defer func() {
+		report.DurationMS = time.Since(start).Milliseconds()
+	}()
+
+	if env == nil {
+		return report, errors.New("启动项: Env 不能为空")
+	}
+	if req.ModuleID != moduleID {
+		return report, fmt.Errorf("启动项: 模块 ID %q 不匹配", req.ModuleID)
+	}
+	if err := validateAction(req.Action); err != nil {
+		return report, err
+	}
+	if len(req.Options) > 0 {
+		return report, errors.New("启动项: 不支持任何选项")
+	}
+	if ctx.Err() != nil {
+		return report, ctx.Err()
+	}
+	if env.Registry == nil {
+		return report, errors.New("启动项: 注册表访问未配置")
+	}
+	if env.Backups == nil {
+		return report, errors.New("启动项: 备份存储未配置")
+	}
+	if req.Action == actionDelete {
+		report.RestoreHint = "已永久删除的启动项及其备份无法恢复。"
+	}
+
+	entries, warnings, errs, scanErr := scanEntries(ctx, env)
+	report.Warnings = append(report.Warnings, warnings...)
+	report.Errors = append(report.Errors, errs...)
+	if scanErr != nil {
+		return report, scanErr
+	}
+	byID := make(map[string]scanEntry, len(entries))
+	for _, entry := range entries {
+		byID[entry.item.ID] = entry
+	}
+
+	seen := make(map[string]bool, len(req.ItemIDs))
+	for _, id := range req.ItemIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		if ctx.Err() != nil {
+			report.Canceled = true
+			break
+		}
+		entry, ok := byID[id]
+		if !ok {
+			report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: id, Reason: reasonUnknownItem})
+			continue
+		}
+		if entry.item.RequiresAdmin && !env.IsAdmin {
+			report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: id, Reason: reasonRequiresAdmin})
+			continue
+		}
+
+		switch req.Action {
+		case actionDisable:
+			if !entry.active {
+				report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: id, Reason: reasonNotActive})
+				continue
+			}
+			backup, err := disableEntry(ctx, env, entry)
+			if backup.ID != "" {
+				setReportBackup(&report, backup.ID)
+			}
+			if err != nil {
+				handleExecutionError(&report, ctx, entry, err)
+				continue
+			}
+			report.Affected++
+			logResult(env, entry.item.Path, "disabled", "")
+			emitProgress(progress, entry.item.Name, report.Affected, 0)
+		case actionEnable:
+			if entry.active || entry.backupID == "" || !entry.restorable {
+				report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: id, Reason: reasonNotBackup})
+				continue
+			}
+			backup, err := enableEntry(ctx, env, entry)
+			if backup.ID != "" {
+				setReportBackup(&report, backup.ID)
+			}
+			if err != nil {
+				handleExecutionError(&report, ctx, entry, err)
+				continue
+			}
+			report.Affected++
+			logResult(env, entry.item.Path, "enabled", "")
+			emitProgress(progress, entry.item.Name, report.Affected, 0)
+		case actionDelete:
+			if !entry.active && entry.backupID == "" {
+				report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: id, Reason: reasonItemNotFound})
+				continue
+			}
+			backupID, err := deleteEntry(ctx, env, entry)
+			if backupID != "" {
+				setReportBackup(&report, backupID)
+			}
+			if err != nil {
+				handleExecutionError(&report, ctx, entry, err)
+				continue
+			}
+			report.Affected++
+			logResult(env, entry.item.Path, "deleted", "")
+			emitProgress(progress, entry.item.Name, report.Affected, 0)
+		}
+	}
+	return report, nil
+}
+
+func validateAction(action string) error {
+	switch action {
+	case actionDisable, actionEnable, actionDelete:
+		return nil
+	default:
+		return fmt.Errorf("启动项: 不支持动作 %q", action)
+	}
+}
+
+func handleExecutionError(report *maintenance.Report, ctx context.Context, entry scanEntry, err error) {
+	if errors.Is(err, errItemGone) {
+		report.Skipped = append(report.Skipped, maintenance.SkippedItem{ID: entry.item.ID, Reason: reasonItemNotFound})
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		report.Canceled = true
+	}
+	report.Errors = append(report.Errors, fmt.Sprintf("%s: %v", entry.item.Name, err))
+}
+
+// Preview describes the requested action without running it.
+func (m module) Preview(ctx context.Context, env *maintenance.Env, req maintenance.ExecuteRequest) (string, error) {
+	if env == nil {
+		return "", errors.New("启动项: Env 不能为空")
+	}
+	if req.ModuleID != moduleID {
+		return "", fmt.Errorf("启动项: 模块 ID %q 不匹配", req.ModuleID)
+	}
+	if err := validateAction(req.Action); err != nil {
+		return "", err
+	}
+	if len(req.Options) > 0 {
+		return "", errors.New("启动项: 不支持任何选项")
+	}
+	if env.Registry == nil {
+		return "", errors.New("启动项: 注册表访问未配置")
+	}
+	if env.Backups == nil {
+		return "", errors.New("启动项: 备份存储未配置")
+	}
+
+	entries, _, _, err := scanEntries(ctx, env)
+	if err != nil {
+		return "", err
+	}
+	byID := make(map[string]scanEntry, len(entries))
+	for _, entry := range entries {
+		byID[entry.item.ID] = entry
+	}
+
+	requested := make([]scanEntry, 0, len(req.ItemIDs))
+	seen := make(map[string]bool, len(req.ItemIDs))
+	for _, id := range req.ItemIDs {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		entry, ok := byID[id]
+		if !ok {
+			return "", fmt.Errorf("启动项: 条目 %q 不在本次扫描结果中", id)
+		}
+		requested = append(requested, entry)
+	}
+
+	eligible := make([]scanEntry, 0, len(requested))
+	backupDirs := make([]string, 0, len(requested))
+	seenDirs := map[string]bool{}
+	for _, entry := range requested {
+		switch req.Action {
+		case actionDisable:
+			if !entry.active {
+				continue
+			}
+		case actionEnable:
+			if entry.active || entry.backupID == "" || !entry.restorable {
+				continue
+			}
+		case actionDelete:
+			if !entry.active && entry.backupID == "" {
+				continue
+			}
+		}
+		eligible = append(eligible, entry)
+		if entry.backupDir != "" && !seenDirs[entry.backupDir] {
+			seenDirs[entry.backupDir] = true
+			backupDirs = append(backupDirs, entry.backupDir)
+		}
+	}
+	if len(eligible) == 0 {
+		return "", fmt.Errorf("启动项: 没有可执行“%s”的条目", req.Action)
+	}
+
+	lines := []string{}
+	switch req.Action {
+	case actionDisable:
+		lines = append(lines, fmt.Sprintf("将禁用 %d 个启动项：", len(eligible)))
+	case actionEnable:
+		lines = append(lines, fmt.Sprintf("将启用 %d 个由 TrashCleanup 禁用的启动项：", len(eligible)))
+	case actionDelete:
+		lines = append(lines, fmt.Sprintf("将永久删除 %d 个启动项及其备份：", len(eligible)))
+	}
+	for _, entry := range eligible {
+		lines = append(lines, fmt.Sprintf("- %s（%s）", entry.item.Name, entry.item.Path))
+	}
+	lines = append(lines, "")
+
+	switch req.Action {
+	case actionDisable:
+		lines = append(lines,
+			"执行前会先写入并校验备份，备份成功后才删除 Run 值或移走快捷方式；备份失败时不会修改启动项。",
+			"备份位置：TrashCleanup 备份目录（可在“备份”页查看）；需要恢复时可在启动项页点击“启用”。",
+		)
+	case actionEnable:
+		lines = append(lines,
+			"将从启动项备份恢复原来的 Run 值或快捷方式，并写回原始的 StartupApproved 状态。",
+		)
+		if len(backupDirs) > 0 {
+			lines = append(lines, "备份位置："+strings.Join(backupDirs, "；"))
+		}
+		lines = append(lines, "恢复后条目仍在启动项列表中，状态变为已启用。")
+	case actionDelete:
+		lines = append(lines,
+			"此操作不可恢复：删除后不会保留可用于恢复的备份。",
+		)
+		if len(backupDirs) > 0 {
+			lines = append(lines, "将删除的备份："+strings.Join(backupDirs, "；"))
+		}
+		for _, entry := range eligible {
+			if entry.active {
+				lines = append(lines, "活动启动项会先写入备份，再立即删除该备份。")
+				break
+			}
+		}
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func disableEntry(ctx context.Context, env *maintenance.Env, entry scanEntry) (maintenance.Backup, error) {
+	if ctx.Err() != nil {
+		return maintenance.Backup{}, ctx.Err()
+	}
+	switch entry.kind {
+	case kindValue:
+		return disableValue(env, entry)
+	case kindShortcut:
+		return disableShortcut(env, entry)
+	default:
+		return maintenance.Backup{}, fmt.Errorf("启动项: 未知条目类型 %q", entry.kind)
+	}
+}
+
+func disableValue(env *maintenance.Env, entry scanEntry) (maintenance.Backup, error) {
+	if !allowedView(entry.view) || !isAllowedRunKey(entry.hive, entry.key) {
+		return maintenance.Backup{}, errors.New("启动项: 目标不在允许的 Run/RunOnce 范围内")
+	}
+	value, found, err := currentValue(env.Registry, entry.hive, entry.view, entry.key, entry.name)
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("读取启动项值失败: %w", err)
+	}
+	if !found {
+		return maintenance.Backup{}, errItemGone
+	}
+	approved, approvedPresent, err := readApprovedStrict(env.Registry, entry.hive, entry.view, approvedRunKey, entry.name)
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("读取 StartupApproved 失败: %w", err)
+	}
+	record := valueRecord{
+		Kind:            kindValue,
+		Hive:            string(entry.hive),
+		View:            entry.view,
+		Key:             entry.key,
+		Name:            entry.name,
+		Type:            value.Type,
+		StringValue:     value.String,
+		MultiString:     append([]string{}, value.MultiString...),
+		DWORD:           value.DWORD,
+		QWORD:           value.QWORD,
+		Binary:          append([]byte{}, value.Binary...),
+		Approved:        approved,
+		ApprovedPresent: approvedPresent,
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("序列化启动项备份失败: %w", err)
+	}
+	const fileName = "value-0001.json"
+	backup, err := env.Backups.Create(moduleID, "禁用启动项 "+entry.name, map[string][]byte{fileName: data},
+		[]maintenance.ManifestItem{{
+			Kind:  kindValue,
+			Hive:  string(entry.hive),
+			View:  entry.view,
+			Key:   entry.key,
+			Value: entry.name,
+			File:  fileName,
+		}})
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("写入启动项备份失败: %w", err)
+	}
+	if err := env.Registry.DeleteValue(entry.hive, entry.view, entry.key, entry.name); err != nil {
+		return backup, fmt.Errorf("删除启动项值失败: %w", err)
+	}
+	return backup, nil
+}
+
+func disableShortcut(env *maintenance.Env, entry scanEntry) (maintenance.Backup, error) {
+	source, ok := folderSourceForPath(env, entry.filePath)
+	if !ok {
+		return maintenance.Backup{}, errors.New("启动项: 快捷方式不在允许的启动文件夹内")
+	}
+	fileName := filepath.Base(entry.filePath)
+	if !strings.EqualFold(filepath.Ext(fileName), ".lnk") {
+		return maintenance.Backup{}, errors.New("启动项: 仅支持备份 .lnk 快捷方式")
+	}
+	data, err := os.ReadFile(entry.filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return maintenance.Backup{}, errItemGone
+		}
+		return maintenance.Backup{}, fmt.Errorf("读取快捷方式失败: %w", err)
+	}
+	approved, approvedPresent, err := readApprovedStrict(env.Registry, source.Hive, 0, approvedFolderKey, fileName)
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("读取快捷方式 StartupApproved 失败: %w", err)
+	}
+	record := shortcutRecord{
+		Kind:            kindShortcut,
+		Folder:          source.Dir,
+		FileName:        fileName,
+		Data:            data,
+		Approved:        approved,
+		ApprovedPresent: approvedPresent,
+	}
+	payload, err := json.Marshal(record)
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("序列化快捷方式备份失败: %w", err)
+	}
+	const fileNameInBackup = "shortcut-0001.json"
+	backup, err := env.Backups.Create(moduleID, "禁用启动项 "+fileName, map[string][]byte{fileNameInBackup: payload},
+		[]maintenance.ManifestItem{{
+			Kind:  kindShortcut,
+			Hive:  string(source.Hive),
+			View:  0,
+			Key:   source.Dir,
+			Value: fileName,
+			File:  fileNameInBackup,
+		}})
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("写入快捷方式备份失败: %w", err)
+	}
+	if err := os.Remove(entry.filePath); err != nil {
+		return backup, fmt.Errorf("删除快捷方式失败: %w", err)
+	}
+	return backup, nil
+}
+
+func currentValue(reg maintenance.RegistryAccess, hive maintenance.Hive, view uint32, key, name string) (maintenance.RegValue, bool, error) {
+	values, err := reg.Values(hive, view, key)
+	if err != nil {
+		return maintenance.RegValue{}, false, err
+	}
+	for _, value := range values {
+		if strings.EqualFold(value.Name, name) {
+			return value, true, nil
+		}
+	}
+	return maintenance.RegValue{}, false, nil
+}
+
+func readApprovedStrict(reg maintenance.RegistryAccess, hive maintenance.Hive, view uint32, key, name string) ([]byte, bool, error) {
+	data, err := reg.GetBinary(hive, view, key, name)
+	if err != nil {
+		if isRegistryNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return append([]byte{}, data...), true, nil
+}
+
+func enableEntry(ctx context.Context, env *maintenance.Env, entry scanEntry) (maintenance.Backup, error) {
+	if entry.backupID == "" || !entry.restorable {
+		return maintenance.Backup{}, errors.New("启动项: 该条目没有可恢复的备份")
+	}
+	backup, manifest, err := env.Backups.Load(entry.backupID)
+	if err != nil {
+		return maintenance.Backup{}, fmt.Errorf("读取启动项备份失败: %w", err)
+	}
+	if backup.ModuleID != moduleID || manifest.ModuleID != moduleID {
+		return backup, errors.New("启动项: 备份不属于启动项模块")
+	}
+	item, ok := findManifestItem(manifest, entry.kind, entry.backupItemFile, entry.item.ID)
+	if !ok {
+		return backup, errors.New("启动项: 备份中未找到对应条目")
+	}
+	if err := restoreManifestItem(ctx, env, backup, item); err != nil {
+		return backup, err
+	}
+	return backup, nil
+}
+
+func findManifestItem(manifest maintenance.Manifest, kind, file, id string) (maintenance.ManifestItem, bool) {
+	for _, item := range manifest.Items {
+		if item.Kind != kind {
+			continue
+		}
+		if file != "" && item.File != file {
+			continue
+		}
+		if id != "" && manifestItemID(item) != id {
+			continue
+		}
+		return item, true
+	}
+	return maintenance.ManifestItem{}, false
+}
+
+func deleteEntry(ctx context.Context, env *maintenance.Env, entry scanEntry) (string, error) {
+	fallback := maintenance.Backup{ID: entry.backupID, Dir: entry.backupDir, ModuleID: moduleID}
+	if entry.active {
+		backup, err := disableEntry(ctx, env, entry)
+		if err != nil {
+			return backup.ID, err
+		}
+		fallback = backup
+	} else if entry.backupID == "" {
+		return "", errItemGone
+	}
+	if err := removeBackupsForItem(env, entry.item.ID, fallback); err != nil {
+		return fallback.ID, err
+	}
+	return fallback.ID, nil
+}
+
+func removeBackupsForItem(env *maintenance.Env, itemID string, fallback maintenance.Backup) error {
+	if env.Backups == nil {
+		return errors.New("启动项: 备份存储未配置")
+	}
+	toRemove := map[string]maintenance.Backup{}
+	if fallback.ID != "" {
+		toRemove[fallback.ID] = fallback
+	}
+	backups, err := env.Backups.List()
+	if err != nil {
+		return fmt.Errorf("读取备份列表失败: %w", err)
+	}
+	for _, backup := range backups {
+		if backup.ModuleID != moduleID {
+			continue
+		}
+		_, manifest, err := env.Backups.Load(backup.ID)
+		if err != nil {
+			if backup.ID == fallback.ID {
+				toRemove[backup.ID] = backup
+			}
+			continue
+		}
+		for _, item := range manifest.Items {
+			if manifestItemID(item) == itemID {
+				toRemove[backup.ID] = backup
+				break
+			}
+		}
+	}
+	if len(toRemove) == 0 {
+		return errors.New("启动项: 未找到对应的备份")
+	}
+
+	ids := make([]string, 0, len(toRemove))
+	for id := range toRemove {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var errs []error
+	for _, id := range ids {
+		backup := toRemove[id]
+		if backup.Dir == "" || filepath.Base(backup.Dir) != backup.ID {
+			errs = append(errs, fmt.Errorf("启动项: 备份 %s 的目录无效，已跳过", id))
+			continue
+		}
+		if err := os.RemoveAll(backup.Dir); err != nil {
+			errs = append(errs, fmt.Errorf("启动项: 删除备份 %s 失败: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}

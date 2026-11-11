@@ -44,16 +44,17 @@ type Env struct {
 	RemoveRestorePoint func(uint32) error
 }
 
-// NewEnv builds an Env with the core dependencies wired. The not-yet-implemented
-// dependencies (Registry and later ResolveShortcut/etc.) are left nil and set by
-// later tasks. VolumeCaches defaults to the Windows registry store. Recycle
-// defaults to winutil.RecyclePaths, returning only the success count.
+// NewEnv builds an Env with the core dependencies wired. Registry defaults to
+// the Windows registry implementation and VolumeCaches to the Windows registry
+// store. Recycle defaults to winutil.RecyclePaths, returning only the success
+// count.
 func NewEnv(policy *safety.Policy, logger *config.Logger, runner CommandRunner, backups BackupStore, paths Paths, isAdmin bool) *Env {
 	return &Env{
 		Policy:             policy,
 		Logger:             logger,
 		Runner:             runner,
 		Backups:            backups,
+		Registry:           NewWindowsRegistry(),
 		VolumeCaches:       NewWindowsVolumeCacheStore(),
 		Paths:              paths,
 		Now:                time.Now,

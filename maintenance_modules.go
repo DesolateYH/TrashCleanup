@@ -7,6 +7,7 @@ import (
 	"trashcleanup/internal/maintenance/modules/fontcache"
 	"trashcleanup/internal/maintenance/modules/hibernation"
 	"trashcleanup/internal/maintenance/modules/restorepoints"
+	"trashcleanup/internal/maintenance/modules/startup"
 	"trashcleanup/internal/maintenance/modules/storecache"
 	"trashcleanup/internal/maintenance/modules/upgradeleftovers"
 	"trashcleanup/internal/maintenance/modules/windowsold"
@@ -25,5 +26,6 @@ func registerMaintenanceModules(env *maintenance.Env) []maintenance.Module {
 		hibernation.New(),
 		restorepoints.New(),
 		componentstore.New(),
+		startup.New(),
 	}
 }

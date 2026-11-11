@@ -66,7 +66,7 @@ func TestDefaultPathsFallsBackWhenEnvMissing(t *testing.T) {
 	}
 }
 
-func TestNewEnvWiresFieldsAndLeavesUnimplementedNil(t *testing.T) {
+func TestNewEnvWiresFieldsAndDefaults(t *testing.T) {
 	paths := Paths{UserProfile: "u", SystemDrive: "C:"}
 	env := NewEnv(nil, nil, stubRunner{}, nil, paths, true)
 
@@ -79,8 +79,11 @@ func TestNewEnvWiresFieldsAndLeavesUnimplementedNil(t *testing.T) {
 	if env.Runner == nil {
 		t.Fatal("Runner not wired")
 	}
-	if env.Policy != nil || env.Logger != nil || env.Backups != nil || env.Registry != nil {
-		t.Fatal("unimplemented dependencies must remain nil")
+	if env.Policy != nil || env.Logger != nil || env.Backups != nil {
+		t.Fatal("nil dependencies must remain nil")
+	}
+	if env.Registry == nil {
+		t.Fatal("Registry must default to the Windows registry implementation")
 	}
 	if env.VolumeCaches == nil {
 		t.Fatal("VolumeCaches must default to the Windows registry store")
