@@ -90,6 +90,11 @@ const allSelected = computed(() => {
 const confirmText = computed(() => (permanent.value ? "永久删除" : "移到回收站"));
 const reportTitle = computed(() => (reportPermanent.value ? "已永久删除" : "已移到回收站"));
 
+// The saved preference seeds the checkbox whenever the dialog opens. The
+// checkbox stays explicit per operation and is never remembered from a manual
+// change, so a one-off permanent deletion cannot silently become the default.
+const defaultPermanent = computed(() => store.config?.fileDeleteMode === "permanent");
+
 watch(filteredFiles, (files) => {
   const visible = new Set(files.map((file) => file.path));
   selected.value = new Set(Array.from(selected.value).filter((path) => visible.has(path)));
@@ -144,16 +149,17 @@ async function cancel() {
 
 function requestDelete() {
   if (!selectedFiles.value.length) return;
-  // Recycling is the default; permanent deletion must be opted into for every
-  // operation instead of being remembered from a previous dialog.
-  permanent.value = false;
+  // Start from the configured default (recycle unless the user chose permanent
+  // in settings); the checkbox itself must still be confirmed for this
+  // operation and is never remembered from a manual change.
+  permanent.value = defaultPermanent.value;
   showConfirm.value = true;
 }
 
 function closeConfirm() {
   if (deleting.value) return;
   showConfirm.value = false;
-  permanent.value = false;
+  permanent.value = defaultPermanent.value;
 }
 
 async function confirmDelete() {
@@ -197,7 +203,7 @@ async function confirmDelete() {
       selected.value = new Set();
     }
     showConfirm.value = false;
-    permanent.value = false;
+    permanent.value = defaultPermanent.value;
   } catch (error) {
     errorMessage.value = String(error);
   } finally {

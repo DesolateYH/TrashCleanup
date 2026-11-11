@@ -2,6 +2,7 @@ import { defineStore } from "pinia";
 import { EventsOn } from "../../wailsjs/runtime/runtime";
 import {
   CancelMaintenance,
+  DeleteBackup,
   ExecuteMaintenance,
   GetMaintenanceModules,
   ListBackups,
@@ -192,6 +193,22 @@ export const useMaintenanceStore = defineStore("maintenance", {
           this.error = String(error);
         }
         return report;
+      } catch (error) {
+        this.error = String(error);
+        throw error;
+      }
+    },
+    async deleteBackup(id: string) {
+      this.error = "";
+      try {
+        await DeleteBackup(id);
+        // Deletion changes the list; refresh it so the panel never shows a
+        // backup that no longer exists.
+        try {
+          this.backups = (await ListBackups()) ?? [];
+        } catch (error) {
+          this.error = `备份已删除，但刷新列表失败：${String(error)}`;
+        }
       } catch (error) {
         this.error = String(error);
         throw error;

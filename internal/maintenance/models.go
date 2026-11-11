@@ -237,6 +237,7 @@ type BackupStore interface {
 	List() ([]Backup, error)
 	Load(id string) (Backup, Manifest, error)
 	LoadFile(backupID, name string) ([]byte, error)
+	Remove(id string) error
 	Prune(now time.Time, retentionDays int) error
 }
 

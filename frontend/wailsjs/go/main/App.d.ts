@@ -17,6 +17,8 @@ export function CancelScan():Promise<void>;
 
 export function CleanJunk(arg1:Array<string>):Promise<cleaner.CleanReport>;
 
+export function DeleteBackup(arg1:string):Promise<void>;
+
 export function DeleteFiles(arg1:main.FileDeleteRequest):Promise<cleaner.CleanReport>;
 
 export function ExecuteMaintenance(arg1:maintenance.ExecuteRequest):Promise<maintenance.Report>;

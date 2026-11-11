@@ -22,6 +22,10 @@ export function CleanJunk(arg1) {
   return window['go']['main']['App']['CleanJunk'](arg1);
 }
 
+export function DeleteBackup(arg1) {
+  return window['go']['main']['App']['DeleteBackup'](arg1);
+}
+
 export function DeleteFiles(arg1) {
   return window['go']['main']['App']['DeleteFiles'](arg1);
 }

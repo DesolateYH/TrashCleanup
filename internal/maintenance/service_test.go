@@ -3,6 +3,7 @@ package maintenance
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -401,6 +402,63 @@ func TestServiceRestoreBackupRequiresRestorer(t *testing.T) {
 	}
 	if _, err := svc.RestoreBackup(context.Background(), backup.ID); err == nil {
 		t.Fatal("module without BackupRestorer must be rejected")
+	}
+}
+
+func TestServiceDeleteBackupRemovesOnlyRequestedBackup(t *testing.T) {
+	store, err := NewFileBackupStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := store.Create("system.a", "first", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := store.Create("system.a", "second", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := NewEnv(nil, nil, NewExecRunner(), store, DefaultPaths(), false)
+	svc, err := NewService(env, stubModule{meta: Meta{
+		ID: "system.a", Group: GroupSystem, Name: "A", Risk: "low",
+		Actions: []ActionSpec{{Name: "clean", Label: "清理"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.DeleteBackup(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	backups, err := svc.Backups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 1 || backups[0].ID != second.ID {
+		t.Fatalf("unexpected remaining backups: %+v", backups)
+	}
+	if err := svc.DeleteBackup("missing"); err == nil {
+		t.Fatal("unknown backup must be rejected")
+	}
+	if _, err := os.Stat(first.Dir); !os.IsNotExist(err) {
+		t.Fatalf("deleted backup directory must be gone, stat err = %v", err)
+	}
+	if _, err := os.Stat(second.Dir); err != nil {
+		t.Fatalf("unrelated backup must remain: %v", err)
+	}
+}
+
+func TestServiceDeleteBackupRequiresStore(t *testing.T) {
+	env := NewEnv(nil, nil, NewExecRunner(), nil, DefaultPaths(), false)
+	svc, err := NewService(env, stubModule{meta: Meta{
+		ID: "system.a", Group: GroupSystem, Name: "A", Risk: "low",
+		Actions: []ActionSpec{{Name: "clean", Label: "清理"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteBackup("any"); err == nil {
+		t.Fatal("missing backup store must be rejected")
 	}
 }
 

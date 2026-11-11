@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -418,6 +419,79 @@ func TestAppInitMaintenanceWiresServiceAndBackups(t *testing.T) {
 	}
 }
 
+func TestAppDeleteBackupDelegatesToService(t *testing.T) {
+	app := newMaintenanceTestApp(t)
+	app.initMaintenance(t.TempDir(), true)
+	if app.maintenanceEnv == nil || app.maintenanceEnv.Backups == nil {
+		t.Fatal("backup store must be wired")
+	}
+	backup, err := app.maintenanceEnv.Backups.Create("system.a", "test", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.DeleteBackup(backup.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(backup.Dir); !os.IsNotExist(err) {
+		t.Fatalf("deleted backup directory must be gone, stat err = %v", err)
+	}
+	backups, err := app.ListBackups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("backup list must be empty after delete, got %+v", backups)
+	}
+	if err := app.DeleteBackup("missing"); err == nil {
+		t.Fatal("unknown backup ID must be rejected")
+	}
+}
+
+func TestAppInitMaintenancePrunesExpiredBackups(t *testing.T) {
+	app := newMaintenanceTestApp(t)
+	dir := t.TempDir()
+	store, err := maintenance.NewFileBackupStore(filepath.Join(dir, "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup, err := store.Create("system.a", "old", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Age the manifest so the startup prune with the default 30-day retention
+	// must remove it.
+	manifestPath := filepath.Join(backup.Dir, "manifest.json")
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest maintenance.Manifest
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	manifest.CreatedAt = time.Now().AddDate(0, 0, -60)
+	data, err = json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app.initMaintenance(dir, true)
+
+	if _, err := os.Stat(backup.Dir); !os.IsNotExist(err) {
+		t.Fatalf("expired backup must be pruned at startup, stat err = %v", err)
+	}
+	backups, err := app.ListBackups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(backups) != 0 {
+		t.Fatalf("expired backup still listed: %+v", backups)
+	}
+}
+
 func TestAppMaintenanceScanPreviewExecute(t *testing.T) {
 	app := newMaintenanceTestApp(t)
 	mod := &appMaintenanceModule{
@@ -538,6 +612,9 @@ func TestAppMaintenanceRequiresInitializedService(t *testing.T) {
 		t.Fatal("uninitialized service must fail")
 	}
 	if _, err := app.RestoreBackup("missing"); err == nil {
+		t.Fatal("uninitialized service must fail")
+	}
+	if err := app.DeleteBackup("missing"); err == nil {
 		t.Fatal("uninitialized service must fail")
 	}
 	if err := app.CancelMaintenance(); err != nil {

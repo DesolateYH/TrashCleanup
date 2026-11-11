@@ -856,6 +856,7 @@ export namespace maintenance {
 	    action: string;
 	    freedBytes: number;
 	    affected: number;
+	    warnings: string[];
 	    skipped: SkippedItem[];
 	    errors: string[];
 	    backupId: string;
@@ -875,6 +876,7 @@ export namespace maintenance {
 	        this.action = source["action"];
 	        this.freedBytes = source["freedBytes"];
 	        this.affected = source["affected"];
+	        this.warnings = source["warnings"];
 	        this.skipped = this.convertValues(source["skipped"], SkippedItem);
 	        this.errors = source["errors"];
 	        this.backupId = source["backupId"];

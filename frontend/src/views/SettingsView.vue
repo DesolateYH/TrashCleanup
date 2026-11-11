@@ -322,7 +322,7 @@ async function elevate() {
         <div class="settings-row">
           <div>
             <strong>备份保留天数</strong>
-            <p class="muted">维护备份的保留期限（默认 30 天）</p>
+            <p class="muted">超过该天数的维护备份会在应用启动或保存设置时自动清理</p>
           </div>
           <label class="field">
             <input v-model.number="backupRetention" type="number" min="1" />
@@ -342,7 +342,9 @@ async function elevate() {
         <div class="settings-row">
           <div>
             <strong>文件删除模式</strong>
-            <p class="muted">默认移到回收站；永久删除是高级选项，删除后无法恢复</p>
+            <p class="muted">
+              默认移到回收站；选择永久删除后，大文件与重复文件页面会默认勾选永久删除，仍可在每次操作前修改
+            </p>
           </div>
           <label class="field">
             <select v-model="fileDeleteMode">
@@ -352,7 +354,7 @@ async function elevate() {
           </label>
         </div>
         <p v-if="fileDeleteMode === 'permanent'" class="banner warning">
-          永久删除不会进入回收站。大文件与重复文件页面仍会在每次操作前单独确认。
+          永久删除不会进入回收站，删除后无法恢复。大文件与重复文件页面仍会在每次操作前显示该选项并需要确认。
         </p>
         <div class="settings-row">
           <div>
@@ -367,7 +369,7 @@ async function elevate() {
         <div class="settings-row">
           <div>
             <strong>注册表修复前提示创建还原点</strong>
-            <p class="muted">作为注册表修复的默认偏好；应用不会自动创建还原点，请在修复前手动创建</p>
+            <p class="muted">在注册表修复确认框中提醒先创建系统还原点；应用不会自动创建还原点</p>
           </div>
           <label class="select-all">
             <input v-model="registryPrompt" type="checkbox" />

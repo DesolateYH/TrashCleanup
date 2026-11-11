@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import { FolderOpen, History, RefreshCw, RotateCcw } from "lucide-vue-next";
+import { FolderOpen, History, RefreshCw, RotateCcw, Trash2 } from "lucide-vue-next";
 import { OpenInExplorer } from "../../wailsjs/go/main/App";
 import type { maintenance } from "../../wailsjs/go/models";
 import ConfirmDialog from "./ConfirmDialog.vue";
@@ -34,7 +34,10 @@ const loading = ref(true);
 const errorMessage = ref("");
 const pending = ref<maintenance.Backup | null>(null);
 const restoring = ref(false);
+const pendingDelete = ref<maintenance.Backup | null>(null);
+const deleting = ref(false);
 const lastRestore = ref<maintenance.Report | null>(null);
+const busy = computed(() => restoring.value || deleting.value);
 
 function createdAtValue(backup: maintenance.Backup) {
   const value = new Date(backup.createdAt).getTime();
@@ -70,9 +73,10 @@ function moduleLabel(moduleId: string) {
 }
 
 function requestRestore(backup: maintenance.Backup) {
-  if (restoring.value) return;
+  if (busy.value) return;
   errorMessage.value = "";
   lastRestore.value = null;
+  pendingDelete.value = null;
   pending.value = backup;
 }
 
@@ -115,6 +119,36 @@ async function openDir(backup: maintenance.Backup) {
     errorMessage.value = `打开备份目录失败：${String(error)}`;
   }
 }
+
+function requestDelete(backup: maintenance.Backup) {
+  if (busy.value) return;
+  errorMessage.value = "";
+  pending.value = null;
+  pendingDelete.value = backup;
+}
+
+function cancelDelete() {
+  if (deleting.value) return;
+  pendingDelete.value = null;
+}
+
+async function confirmDelete() {
+  const backup = pendingDelete.value;
+  if (!backup || deleting.value) return;
+  deleting.value = true;
+  errorMessage.value = "";
+  try {
+    await store.deleteBackup(backup.id);
+    pendingDelete.value = null;
+    // deleteBackup refreshes the list and reports a refresh failure through
+    // store.error without failing the deletion.
+    if (store.error) errorMessage.value = store.error;
+  } catch (error) {
+    errorMessage.value = `删除备份失败：${String(error)}`;
+  } finally {
+    deleting.value = false;
+  }
+}
 </script>
 
 <template>
@@ -126,7 +160,7 @@ async function openDir(backup: maintenance.Backup) {
           系统维护执行前创建的本地备份，可用于恢复注册表项、启动项与文件更改。
         </p>
       </div>
-      <button class="btn small ghost" :disabled="loading || restoring" @click="load">
+      <button class="btn small ghost" :disabled="loading || busy" @click="load">
         <RefreshCw :size="14" :class="{ spin: loading }" /> 刷新
       </button>
     </div>
@@ -171,7 +205,7 @@ async function openDir(backup: maintenance.Backup) {
               {{ backup.description || "—" }}
             </td>
             <td class="row-actions">
-              <button class="btn small ghost" :disabled="restoring" @click="requestRestore(backup)">
+              <button class="btn small ghost" :disabled="busy" @click="requestRestore(backup)">
                 <RotateCcw :size="14" /> 恢复
               </button>
               <button
@@ -181,6 +215,9 @@ async function openDir(backup: maintenance.Backup) {
                 @click="openDir(backup)"
               >
                 <FolderOpen :size="14" /> 目录
+              </button>
+              <button class="btn small ghost" :disabled="busy" @click="requestDelete(backup)">
+                <Trash2 :size="14" /> 删除
               </button>
             </td>
           </tr>
@@ -196,6 +233,7 @@ async function openDir(backup: maintenance.Backup) {
       @cancel="cancelRestore"
       @confirm="confirmRestore"
     >
+      <div v-if="errorMessage" class="banner danger">{{ errorMessage }}</div>
       <div v-if="pending" class="restore-summary">
         <p>
           <strong>{{ moduleLabel(pending.moduleId) }}</strong> ·
@@ -207,6 +245,25 @@ async function openDir(backup: maintenance.Backup) {
         恢复会把备份中的注册表项、启动项或文件写回系统，并可能覆盖当前状态。恢复前请确认这些更改仍然是你需要的。
       </p>
       <p class="muted">恢复不会先为当前状态再创建备份，请谨慎操作。</p>
+    </ConfirmDialog>
+
+    <ConfirmDialog
+      :open="pendingDelete !== null"
+      title="确认删除备份"
+      confirm-text="确认删除"
+      :busy="deleting"
+      @cancel="cancelDelete"
+      @confirm="confirmDelete"
+    >
+      <div v-if="errorMessage" class="banner danger">{{ errorMessage }}</div>
+      <p v-if="pendingDelete">
+        将删除 <strong>{{ moduleLabel(pendingDelete.moduleId) }}</strong> ·
+        {{ formatDate(pendingDelete.createdAt) }} 的备份（{{ formatCount(pendingDelete.items) }} 项）。
+      </p>
+      <p class="banner danger">
+        备份目录及其中的文件会被永久删除，删除后无法再用它恢复注册表项、启动项或文件。
+      </p>
+      <p class="muted">删除不会改变系统当前状态，只会移除恢复所需的备份文件。</p>
     </ConfirmDialog>
   </div>
 </template>

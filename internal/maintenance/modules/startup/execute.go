@@ -749,31 +749,11 @@ func removeBackupsForItem(env *maintenance.Env, itemID string, fallback maintena
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
-	remover, hasRemover := env.Backups.(backupRemover)
 	var errs []error
 	for _, id := range ids {
-		backup := toRemove[id]
-		if hasRemover {
-			if err := remover.Remove(id); err != nil {
-				errs = append(errs, fmt.Errorf("启动项: 删除备份 %s 失败: %w", id, err))
-			}
-			continue
-		}
-		// BackupStore has no removal API; fall back to the store-provided
-		// directory, but only when its basename matches the backup ID.
-		if backup.Dir == "" || filepath.Base(backup.Dir) != backup.ID {
-			errs = append(errs, fmt.Errorf("启动项: 备份 %s 的目录无效，已跳过", id))
-			continue
-		}
-		if err := os.RemoveAll(backup.Dir); err != nil {
+		if err := env.Backups.Remove(id); err != nil {
 			errs = append(errs, fmt.Errorf("启动项: 删除备份 %s 失败: %w", id, err))
 		}
 	}
 	return errors.Join(errs...)
-}
-
-// backupRemover is implemented by FileBackupStore to remove a backup through a
-// root-confined, ID-validated API instead of deleting an arbitrary directory.
-type backupRemover interface {
-	Remove(id string) error
 }

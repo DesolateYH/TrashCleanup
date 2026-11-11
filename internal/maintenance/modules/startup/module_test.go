@@ -475,6 +475,7 @@ func (s failingBackupStore) Load(string) (maintenance.Backup, maintenance.Manife
 	return maintenance.Backup{}, maintenance.Manifest{}, s.err
 }
 func (s failingBackupStore) LoadFile(string, string) ([]byte, error) { return nil, s.err }
+func (s failingBackupStore) Remove(string) error                     { return s.err }
 func (s failingBackupStore) Prune(time.Time, int) error              { return nil }
 
 // failListAfterStore lets the initial scan list backups but fails the list used

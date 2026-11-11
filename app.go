@@ -114,6 +114,11 @@ func (a *App) initMaintenance(dir string, haveDir bool) {
 		if err != nil {
 			a.configWarning = joinWarning(a.configWarning, err.Error())
 		} else {
+			// Apply the configured retention at startup. Pruning is best effort;
+			// a failure must not prevent maintenance modules from running.
+			if err := store.Prune(time.Now(), a.cfg.BackupRetentionDays); err != nil {
+				a.configWarning = joinWarning(a.configWarning, err.Error())
+			}
 			backups = store
 		}
 	}
@@ -246,7 +251,20 @@ func (a *App) SaveConfig(cfg config.Config) (config.Config, error) {
 	if a.logger != nil {
 		a.logger.SetRetentionDays(cfg.LogRetentionDays)
 	}
+	a.pruneBackupsLocked()
 	return cfg, nil
+}
+
+// pruneBackupsLocked applies the configured backup retention. It is best
+// effort: a failed prune is reported as a config warning and never blocks
+// saving the configuration.
+func (a *App) pruneBackupsLocked() {
+	if a.maintenanceEnv == nil || a.maintenanceEnv.Backups == nil {
+		return
+	}
+	if err := a.maintenanceEnv.Backups.Prune(time.Now(), a.cfg.BackupRetentionDays); err != nil {
+		a.configWarning = joinWarning(a.configWarning, err.Error())
+	}
 }
 
 func buildWarnings(isAdmin bool, rules []cleaner.Rule, running []string) []string {
@@ -795,4 +813,13 @@ func (a *App) RestoreBackup(id string) (maintenance.Report, error) {
 	report.TaskID = taskID
 	a.emit("maintenance:done", map[string]string{"taskId": taskID})
 	return report, err
+}
+
+// DeleteBackup removes a stored backup and its files.
+func (a *App) DeleteBackup(id string) error {
+	svc, err := a.maintenanceService()
+	if err != nil {
+		return err
+	}
+	return svc.DeleteBackup(id)
 }

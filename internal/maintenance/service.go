@@ -233,6 +233,25 @@ func (s *Service) Backups() ([]Backup, error) {
 	return s.env.Backups.List()
 }
 
+// DeleteBackup removes a stored backup. Unknown IDs are rejected so a typo in
+// the UI cannot silently report success; the store itself treats removal of an
+// already-absent directory as a no-op.
+func (s *Service) DeleteBackup(id string) error {
+	if s.env.Backups == nil {
+		return errors.New("维护服务: 备份存储未配置")
+	}
+	backups, err := s.env.Backups.List()
+	if err != nil {
+		return err
+	}
+	for _, backup := range backups {
+		if backup.ID == id {
+			return s.env.Backups.Remove(id)
+		}
+	}
+	return fmt.Errorf("维护删除: 备份 %q 不存在", id)
+}
+
 // RestoreBackup loads and verifies a backup, then dispatches the restore to the
 // owning module. A backup for an unknown module, or a module that does not
 // implement BackupRestorer, is rejected.
