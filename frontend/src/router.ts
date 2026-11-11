@@ -5,6 +5,7 @@ import LargeFilesView from "./views/LargeFilesView.vue";
 import DuplicatesView from "./views/DuplicatesView.vue";
 import SystemMaintenanceView from "./views/SystemMaintenanceView.vue";
 import StartupView from "./views/StartupView.vue";
+import RegistryView from "./views/RegistryView.vue";
 import SettingsView from "./views/SettingsView.vue";
 
 export default createRouter({
@@ -16,6 +17,7 @@ export default createRouter({
     { path: "/duplicates", name: "duplicates", component: DuplicatesView },
     { path: "/maintenance", name: "maintenance", component: SystemMaintenanceView },
     { path: "/startup", name: "startup", component: StartupView },
+    { path: "/registry", name: "registry", component: RegistryView },
     { path: "/settings", name: "settings", component: SettingsView },
   ],
 });

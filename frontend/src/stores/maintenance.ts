@@ -102,6 +102,9 @@ export const useMaintenanceStore = defineStore("maintenance", {
         includeMicrosoftTasks: includeMicrosoftTasks ? "true" : "false",
       });
     },
+    async scanRegistry() {
+      return this.scan(["registry.residue"]);
+    },
     async cancel() {
       try {
         await CancelMaintenance();
