@@ -59,6 +59,7 @@ func NewEnv(policy *safety.Policy, logger *config.Logger, runner CommandRunner, 
 		Paths:              paths,
 		Now:                time.Now,
 		IsAdmin:            isAdmin,
+		MsiProductState:    winutil.MsiProductInstalled,
 		RemoveRestorePoint: winutil.RemoveRestorePoint,
 		Recycle: func(paths []string) (int, error) {
 			result, err := winutil.RecyclePaths(paths)

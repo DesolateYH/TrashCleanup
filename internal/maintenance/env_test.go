@@ -91,6 +91,9 @@ func TestNewEnvWiresFieldsAndDefaults(t *testing.T) {
 	if env.RemoveRestorePoint == nil {
 		t.Fatal("RemoveRestorePoint must default to winutil.RemoveRestorePoint")
 	}
+	if env.MsiProductState == nil {
+		t.Fatal("MsiProductState must default to winutil.MsiProductInstalled")
+	}
 	if env.Now == nil {
 		t.Fatal("Now must be set")
 	}
